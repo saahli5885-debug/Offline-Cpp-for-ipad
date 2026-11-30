@@ -74,6 +74,7 @@ interface TopBarProps {
   sidebarOpen: boolean;
   fileCount: number;
   recentChangeCount: number;
+  runTargetFile?: string;
   onToggleSidebar: () => void;
   onChangeLanguage: (lang: Language) => void;
   onChangeStandard: (std: CompilerStandard) => void;
@@ -111,6 +112,7 @@ export function TopBar({
   sidebarOpen,
   fileCount,
   recentChangeCount,
+  runTargetFile,
   onToggleSidebar,
   onChangeLanguage,
   onChangeStandard,
@@ -836,8 +838,11 @@ export function TopBar({
         ) : (
           <button
             type="button"
+            data-testid="run-button"
             onClick={onRun}
             disabled={isBusy}
+            aria-label={runTargetFile ? `Запустить ${runTargetFile}` : 'Запустить'}
+            title={runTargetFile ? `Запустить ${runTargetFile} (⌘↵)` : 'Запустить (⌘↵)'}
             className="inline-flex h-11 min-w-[44px] items-center gap-1.5 rounded-lg bg-[var(--app-accent)] px-2.5 sm:px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--app-accent-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-accent)] disabled:opacity-65 whitespace-nowrap shrink-0"
           >
             {status === 'compiling' ? (

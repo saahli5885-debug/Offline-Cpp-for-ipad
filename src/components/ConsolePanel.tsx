@@ -51,6 +51,7 @@ interface ConsolePanelProps {
   exitReason: string | null;
   fontSize: number;
   files: VirtualFile[];
+  lastRunFile?: string | null;
   onSendInput: (line: string) => void;
   onSendEof: () => void;
   onStop: () => void;
@@ -73,6 +74,7 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
     exitReason,
     fontSize,
     files,
+    lastRunFile,
     onSendInput,
     onSendEof,
     onStop,
@@ -245,22 +247,23 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
   };
 
   const statusText = useMemo(() => {
-    if (status === 'compiling') return 'Компиляция...';
-    if (status === 'running') return 'Выполняется · ввод активен';
+    const filePrefix = lastRunFile ? `${lastRunFile} · ` : '';
+    if (status === 'compiling') return `${filePrefix}Компиляция...`;
+    if (status === 'running') return `${filePrefix}Выполняется · ввод активен`;
     if (status === 'compile_error') {
       const parts: string[] = [];
       if (summary.errors > 0) parts.push(`Ошибок: ${summary.errors}`);
       if (summary.warnings > 0) parts.push(`Предупреждений: ${summary.warnings}`);
-      return parts.join(' · ') || 'Ошибка компиляции';
+      return `${filePrefix}${parts.join(' · ') || 'Ошибка компиляции'}`;
     }
-    if (status === 'stopped') return exitReason || 'Остановлено';
+    if (status === 'stopped') return `${filePrefix}${exitReason || 'Остановлено'}`;
     if (status === 'completed') {
       const timeStr = runDurationMs !== null ? ` · ${runDurationMs} мс` : '';
-      return `Код выхода: ${exitCode ?? 0}${timeStr}`;
+      return `${filePrefix}Код выхода: ${exitCode ?? 0}${timeStr}`;
     }
-    if (status === 'error') return 'Ошибка выполнения';
+    if (status === 'error') return `${filePrefix}Ошибка выполнения`;
     return 'Готово к запуску';
-  }, [status, summary, exitCode, exitReason, runDurationMs]);
+  }, [status, summary, exitCode, exitReason, runDurationMs, lastRunFile]);
 
   const hasCopyableContent =
     (status === 'compile_error' && rawCompilerOutput.length > 0) || chunks.length > 0;
@@ -285,6 +288,7 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
           </span>
           <span
             data-testid="console-status"
+            title={statusText}
             className={`hidden @[340px]:inline min-w-0 truncate text-xs tabular-nums ${
               status === 'compile_error' || status === 'error'
                 ? 'font-medium text-rose-600 dark:text-rose-400'
@@ -740,8 +744,8 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
             value={commandValue}
             onChange={(e) => setCommandValue(e.target.value)}
             onKeyDown={handleCommandKeyDown}
-            aria-label="Команда консоли (например, hexdump файл)"
-            placeholder="hexdump <путь к файлу>"
+            aria-label="Команда консоли (например, hexdump или run файл)"
+            placeholder="hexdump / run <путь к файлу>"
             spellCheck={false}
             autoCorrect="off"
             autoCapitalize="off"

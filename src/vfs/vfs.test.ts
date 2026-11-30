@@ -17,9 +17,11 @@ import {
   hasBinaryBytes,
   isBinaryFileName,
   isCppSyntaxFile,
+  isRunnableSourceFile,
   normalizePath,
   normalizeVirtualPath,
   renameFolderPaths,
+  resolveRunTargetFile,
   sortVirtualFiles,
   validateFileName,
   validateFolderName,
@@ -268,6 +270,66 @@ test('getNewFileInitialContent returns exact Dev-C++ templates for .c and .cpp/.
   assert.equal(getNewFileInitialContent('data.bin'), '');
   assert.equal(getNewFileInitialContent('records.dat'), '');
   assert.equal(getNewFileInitialContent('README'), '');
+});
+
+test('isRunnableSourceFile and resolveRunTargetFile handle arbitrary C/C++ files and non-runnable file fallbacks', () => {
+  assert.equal(isRunnableSourceFile('main.c'), true);
+  assert.equal(isRunnableSourceFile('TASK.C'), true);
+  assert.equal(isRunnableSourceFile('solve.cpp'), true);
+  assert.equal(isRunnableSourceFile('lab7/main2.CPP'), true);
+  assert.equal(isRunnableSourceFile('algo.cc'), true);
+  assert.equal(isRunnableSourceFile('algo.cxx'), true);
+
+  assert.equal(isRunnableSourceFile('input.txt'), false);
+  assert.equal(isRunnableSourceFile('header.h'), false);
+  assert.equal(isRunnableSourceFile('math.hpp'), false);
+  assert.equal(isRunnableSourceFile('stock.bin'), false);
+  assert.equal(isRunnableSourceFile('README'), false);
+
+  const filesMap: Record<string, ReturnType<typeof createVirtualFile>> = {
+    'main.cpp': createVirtualFile('main.cpp', 'int main() { return 0; }'),
+    'lab7/task1.c': createVirtualFile('lab7/task1.c', 'int main() { return 0; }'),
+    'lab7/math_util.h': createVirtualFile('lab7/math_util.h', 'int sq(int x) { return x * x; }'),
+    'input.txt': createVirtualFile('input.txt', '1 2 3'),
+    'stock.bin': createVirtualFile('stock.bin', new Uint8Array([1, 2, 3])),
+  };
+
+  // Active runnable file always wins
+  assert.equal(
+    resolveRunTargetFile('lab7/task1.c', 'main.cpp', filesMap, 'main.cpp'),
+    'lab7/task1.c'
+  );
+  // Editing non-runnable files keeps lastRunnableFile as run target
+  assert.equal(
+    resolveRunTargetFile('input.txt', 'lab7/task1.c', filesMap, 'main.cpp'),
+    'lab7/task1.c'
+  );
+  assert.equal(
+    resolveRunTargetFile('lab7/math_util.h', 'lab7/task1.c', filesMap, 'main.cpp'),
+    'lab7/task1.c'
+  );
+  assert.equal(
+    resolveRunTargetFile('stock.bin', 'lab7/task1.c', filesMap, 'main.cpp'),
+    'lab7/task1.c'
+  );
+  // If lastRunnableFile no longer exists or is non-runnable, fall back to fallbackEntry
+  assert.equal(
+    resolveRunTargetFile('input.txt', 'lab7/deleted.c', filesMap, 'main.cpp'),
+    'main.cpp'
+  );
+  assert.equal(
+    resolveRunTargetFile('input.txt', 'input.txt', filesMap, 'main.cpp'),
+    'main.cpp'
+  );
+  // If fallbackEntry is absent too, pick the first runnable file in filesMap
+  const noMainMap = {
+    'input.txt': filesMap['input.txt'],
+    'lab7/task1.c': filesMap['lab7/task1.c'],
+  };
+  assert.equal(
+    resolveRunTargetFile('input.txt', null, noMainMap, 'main.cpp'),
+    'lab7/task1.c'
+  );
 });
 
 

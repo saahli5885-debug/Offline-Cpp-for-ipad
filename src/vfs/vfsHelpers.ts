@@ -398,6 +398,54 @@ export function isEntrySourceFile(name: string): boolean {
   return norm === 'main.cpp' || norm === 'main.c';
 }
 
+export function isRunnableSourceFile(name: string): boolean {
+  return detectLanguageFromFileName(name) !== null;
+}
+
+/**
+ * Resolves which C/C++ source file should be compiled and executed when pressing Run:
+ * 1. The active editor file if it is a runnable .c / .cpp / .cc / .cxx file.
+ * 2. Otherwise (e.g. while viewing input.txt, header.h, or data.bin), the last runnable file.
+ * 3. Otherwise the default entry file (main.cpp / main.c) or first runnable file in the workspace.
+ */
+export function resolveRunTargetFile(
+  activeFileName: string,
+  lastRunnableFile: string | null | undefined,
+  filesMap: Readonly<Record<string, unknown>>,
+  fallbackEntry: string
+): string {
+  const normActive = normalizePath(activeFileName);
+  if (
+    normActive &&
+    Object.prototype.hasOwnProperty.call(filesMap, normActive) &&
+    isRunnableSourceFile(normActive)
+  ) {
+    return normActive;
+  }
+
+  const normLast = lastRunnableFile ? normalizePath(lastRunnableFile) : '';
+  if (
+    normLast &&
+    Object.prototype.hasOwnProperty.call(filesMap, normLast) &&
+    isRunnableSourceFile(normLast)
+  ) {
+    return normLast;
+  }
+
+  const normFallback = normalizePath(fallbackEntry);
+  if (normFallback && Object.prototype.hasOwnProperty.call(filesMap, normFallback)) {
+    return normFallback;
+  }
+
+  for (const key of Object.keys(filesMap)) {
+    if (isRunnableSourceFile(key)) {
+      return key;
+    }
+  }
+
+  return normFallback || 'main.cpp';
+}
+
 export const DEV_CPP_C_TEMPLATE =
   '#include <stdio.h>\n\nint main(int argc, char** argv) {\n\t\n\treturn 0;\n}\n';
 

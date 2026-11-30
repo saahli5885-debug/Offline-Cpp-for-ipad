@@ -1,5 +1,5 @@
 import type { CompilerDiagnostic } from '../types/compiler';
-import { normalizeVirtualPath } from '../vfs/vfsHelpers';
+import { getDirName, normalizeVirtualPath } from '../vfs/vfsHelpers';
 
 export type TokenType =
   | 'keyword'
@@ -185,12 +185,22 @@ export function tokenizeCpp(
         const headerRaw = incMatch[2];
         includes.push(headerRaw);
         if (delim === '"' && virtualFiles && macroDepth < 8) {
-          const normHeader = normalizeVirtualPath(headerRaw);
-          if (normHeader && Object.prototype.hasOwnProperty.call(virtualFiles, normHeader) && !guard.has(normHeader)) {
-            guard.add(normHeader);
+          const currentDir = getDirName(fileName);
+          const relCandidate = currentDir
+            ? normalizeVirtualPath(`${currentDir}/${headerRaw}`)
+            : '';
+          const rootCandidate = normalizeVirtualPath(headerRaw);
+          const resolvedHeader =
+            relCandidate && Object.prototype.hasOwnProperty.call(virtualFiles, relCandidate)
+              ? relCandidate
+              : rootCandidate && Object.prototype.hasOwnProperty.call(virtualFiles, rootCandidate)
+                ? rootCandidate
+                : '';
+          if (resolvedHeader && !guard.has(resolvedHeader)) {
+            guard.add(resolvedHeader);
             const subLex = tokenizeCpp(
-              virtualFiles[normHeader],
-              normHeader,
+              virtualFiles[resolvedHeader],
+              resolvedHeader,
               macroDepth + 1,
               virtualFiles,
               guard

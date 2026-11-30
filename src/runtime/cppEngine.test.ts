@@ -1035,5 +1035,56 @@ int main() {
   assert.equal('lab7/temp.txt' in finalSnapshot, false);
 });
 
+test('compiles and runs nested arbitrary C file with sibling #include resolution and accurate diagnostic file attribution', async () => {
+  const headerCode = `int square_val(int x) { return x * x; }\n`;
+  const sourceCode = `#include <stdio.h>
+#include "math_util.h"
+
+int main(void) {
+    printf("RES=%d\\n", square_val(9));
+    return 0;
+}`;
+
+  const compiled = compileInBrowser(
+    sourceCode,
+    'c',
+    {
+      'lab7/task1.c': sourceCode,
+      'lab7/math_util.h': headerCode,
+    },
+    'lab7/task1.c'
+  );
+  assert.equal(compiled.ok, true, compiled.rawCompilerOutput);
+
+  let stdout = '';
+  let stderr = '';
+  const exitCode = await new Promise<number | null>((resolve) => {
+    const session = new BrowserCppSession(compiled.program!, {
+      onStdout: (c) => {
+        stdout += c;
+      },
+      onStderr: (c) => {
+        stderr += c;
+      },
+      onExit: ({ code }) => resolve(code),
+    });
+    session.sendEof();
+  });
+
+  assert.equal(exitCode, 0, stderr);
+  assert.equal(stdout, 'RES=81\n');
+
+  // Verify compile error attributes diagnostics to the nested entry file
+  const broken = compileInBrowser(
+    `int main(void) {\n  int x = ;\n  return 0;\n}`,
+    'c',
+    {},
+    'lab7/broken.c'
+  );
+  assert.equal(broken.ok, false);
+  assert.equal(broken.diagnostics.length > 0, true);
+  assert.equal(broken.diagnostics[0].file, 'lab7/broken.c');
+});
+
 
 

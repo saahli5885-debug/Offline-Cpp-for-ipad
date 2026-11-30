@@ -78,8 +78,10 @@ import {
   isBinaryFileName,
   isCppSyntaxFile,
   isDirectoryPath,
+  isRunnableSourceFile,
   normalizePath,
   renameFolderPaths,
+  resolveRunTargetFile,
   sortVirtualFiles,
   validateFileName,
   validateFolderName,
@@ -100,6 +102,7 @@ const STORAGE_KEYS = {
   autosave: 'cppstudio.autosave',
   lastSavedAt: 'cppstudio.lastSavedAt',
   activeFile: 'cppstudio.activeFile',
+  runTargetFile: 'cppstudio.runTargetFile',
   sidebarOpen: 'cppstudio.sidebarOpen',
   topEdgeOffset: 'cppstudio.topEdgeOffset',
 };
@@ -159,6 +162,16 @@ export default function App() {
     const fallback = savedLang === 'c' ? 'main.c' : 'main.cpp';
     const savedActive = normalizePath(safeReadStorage(STORAGE_KEYS.activeFile, fallback));
     return savedActive || fallback;
+  });
+
+  const [lastRunnableFile, setLastRunnableFile] = useState<string>(() => {
+    const savedLang = safeReadStorage(STORAGE_KEYS.language, 'cpp') === 'c' ? 'c' : 'cpp';
+    const fallback = savedLang === 'c' ? 'main.c' : 'main.cpp';
+    const savedTarget = normalizePath(safeReadStorage(STORAGE_KEYS.runTargetFile, ''));
+    if (savedTarget && isRunnableSourceFile(savedTarget)) return savedTarget;
+    const savedActive = normalizePath(safeReadStorage(STORAGE_KEYS.activeFile, fallback));
+    if (savedActive && isRunnableSourceFile(savedActive)) return savedActive;
+    return fallback;
   });
 
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
@@ -247,6 +260,7 @@ export default function App() {
   const [runDurationMs, setRunDurationMs] = useState<number | null>(null);
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [exitReason, setExitReason] = useState<string | null>(null);
+  const [lastRunFile, setLastRunFile] = useState<string | null>(null);
 
   const filesRef = useRef(filesMap);
   filesRef.current = filesMap;
@@ -254,6 +268,9 @@ export default function App() {
   foldersRef.current = foldersMap;
   const activeFileRef = useRef(activeFileName);
   activeFileRef.current = activeFileName;
+  const editorMountedFileRef = useRef(activeFileName);
+  const lastRunnableRef = useRef(lastRunnableFile);
+  lastRunnableRef.current = lastRunnableFile;
   const autosaveEnabledRef = useRef(autosaveEnabled);
   autosaveEnabledRef.current = autosaveEnabled;
   const userEditedBeforeHydrationRef = useRef(false);
@@ -268,6 +285,10 @@ export default function App() {
   const draggingRef = useRef(false);
 
   const primaryEntryFile = language === 'cpp' ? 'main.cpp' : 'main.c';
+  const runTargetFile = useMemo(
+    () => resolveRunTargetFile(activeFileName, lastRunnableFile, filesMap, primaryEntryFile),
+    [activeFileName, lastRunnableFile, filesMap, primaryEntryFile]
+  );
   const activeTheme = useMemo(() => getThemeById(themeId), [themeId]);
 
   const effectiveLayout = useMemo(
@@ -320,9 +341,12 @@ export default function App() {
   }, []);
 
   const getLiveActiveContent = useCallback((): string => {
-    const editorText = editorRef.current?.getValue();
-    if (editorText !== undefined) return editorText;
-    return filesRef.current[activeFileRef.current]?.content ?? '';
+    const active = activeFileRef.current;
+    if (editorMountedFileRef.current === active) {
+      const editorText = editorRef.current?.getValue();
+      if (editorText !== undefined) return editorText;
+    }
+    return filesRef.current[active]?.content ?? '';
   }, []);
 
   const syncEntryLocalStorage = useCallback((map: Record<string, VirtualFile>, now = Date.now()) => {
@@ -504,8 +528,13 @@ export default function App() {
   }, [language]);
 
   useEffect(() => {
+    editorMountedFileRef.current = activeFileName;
     safeWriteStorage(STORAGE_KEYS.activeFile, activeFileName);
   }, [activeFileName]);
+
+  useEffect(() => {
+    safeWriteStorage(STORAGE_KEYS.runTargetFile, lastRunnableFile);
+  }, [lastRunnableFile]);
 
   useEffect(() => {
     safeWriteStorage(STORAGE_KEYS.sidebarOpen, String(sidebarOpen));
@@ -542,7 +571,8 @@ export default function App() {
       if (!autosaveEnabledRef.current) return;
       const active = activeFileRef.current;
       const existing = filesRef.current[active];
-      const live = editorRef.current?.getValue();
+      const live =
+        editorMountedFileRef.current === active ? editorRef.current?.getValue() : undefined;
       const updatedFile = existing?.isBinary
         ? existing
         : live !== undefined
@@ -620,42 +650,63 @@ export default function App() {
     return filesRef.current;
   }, [getLiveActiveContent, persistFile]);
 
-  const handleRun = useCallback(() => {
-    stopActiveSession();
+  const handleRun = useCallback(
+    (explicitTarget?: string) => {
+      stopActiveSession();
 
-    // Synchronously flush live CodeMirror edits into Virtual Workspace before mounting VFS
-    const latestFilesMap = flushActiveEditorBuffer();
-    const entryName = language === 'cpp' ? 'main.cpp' : 'main.c';
-    const entryCode = latestFilesMap[entryName]?.content ?? '';
-    const vfsTextRecord = filesMapToRecord(latestFilesMap);
-    const vfsBytesRecord = filesMapToBytesRecord(latestFilesMap);
+      // Synchronously flush live CodeMirror edits into Virtual Workspace before mounting VFS
+      const latestFilesMap = flushActiveEditorBuffer();
+      const defaultFallback = language === 'cpp' ? 'main.cpp' : 'main.c';
+      const normalizedExplicit = explicitTarget ? normalizePath(explicitTarget) : '';
+      const entryName =
+        normalizedExplicit && latestFilesMap[normalizedExplicit]
+          ? normalizedExplicit
+          : resolveRunTargetFile(
+              activeFileRef.current,
+              lastRunnableRef.current,
+              latestFilesMap,
+              defaultFallback
+            );
+      const runLang = detectLanguageFromFileName(entryName) ?? language;
+      if (runLang !== language) {
+        setLanguage(runLang);
+      }
+      if (isRunnableSourceFile(entryName)) {
+        lastRunnableRef.current = entryName;
+        setLastRunnableFile(entryName);
+      }
+      setLastRunFile(entryName);
 
-    setRunId((id) => id + 1);
-    setStatus('compiling');
-    setChunks([]);
-    setDiagnostics([]);
-    setRawCompilerOutput('');
-    setCompileTimeMs(null);
-    setRunDurationMs(null);
-    setExitCode(null);
-    setExitReason(null);
-    setRecentVfsChanges({});
+      const entryCode = latestFilesMap[entryName]?.content ?? '';
+      const vfsTextRecord = filesMapToRecord(latestFilesMap);
+      const vfsBytesRecord = filesMapToBytesRecord(latestFilesMap);
 
-    if (effectiveLayout === 'tabs') {
-      setActiveTab('console');
-    }
+      setRunId((id) => id + 1);
+      setStatus('compiling');
+      setChunks([]);
+      setDiagnostics([]);
+      setRawCompilerOutput('');
+      setCompileTimeMs(null);
+      setRunDurationMs(null);
+      setExitCode(null);
+      setExitReason(null);
+      setRecentVfsChanges({});
 
-    const compiled = compileInBrowser(entryCode, language, vfsTextRecord, entryName);
-    setCompileTimeMs(compiled.compileTimeMs);
-    setDiagnostics(compiled.diagnostics);
-    setRawCompilerOutput(compiled.rawCompilerOutput);
+      if (effectiveLayout === 'tabs') {
+        setActiveTab('console');
+      }
 
-    if (!compiled.ok || !compiled.program) {
-      setStatus('compile_error');
-      return;
-    }
+      const compiled = compileInBrowser(entryCode, runLang, vfsTextRecord, entryName);
+      setCompileTimeMs(compiled.compileTimeMs);
+      setDiagnostics(compiled.diagnostics);
+      setRawCompilerOutput(compiled.rawCompilerOutput);
 
-    setStatus('running');
+      if (!compiled.ok || !compiled.program) {
+        setStatus('compile_error');
+        return;
+      }
+
+      setStatus('running');
 
     const beforeRunMap = new Map<string, Uint8Array>(Object.entries(vfsBytesRecord));
     let lastSyncedMap = new Map<string, Uint8Array>(beforeRunMap);
@@ -887,8 +938,12 @@ export default function App() {
       flushActiveEditorBuffer();
       activeFileRef.current = name;
       setActiveFileName(name);
-      if (name === 'main.cpp') setLanguage('cpp');
-      else if (name === 'main.c') setLanguage('c');
+      const detectedLang = detectLanguageFromFileName(name);
+      if (detectedLang) {
+        setLanguage(detectedLang);
+        lastRunnableRef.current = name;
+        setLastRunnableFile(name);
+      }
 
       if (effectiveLayout === 'tabs') {
         setActiveTab('editor');
@@ -898,6 +953,25 @@ export default function App() {
       }
     },
     [effectiveLayout, flushActiveEditorBuffer, viewport.width]
+  );
+
+  const handleRunFile = useCallback(
+    (name: string) => {
+      const normalized = normalizePath(name);
+      if (!filesRef.current[normalized]) return;
+      flushActiveEditorBuffer();
+      activeFileRef.current = normalized;
+      setActiveFileName(normalized);
+      if (isRunnableSourceFile(normalized)) {
+        lastRunnableRef.current = normalized;
+        setLastRunnableFile(normalized);
+      }
+      if (viewport.width < 1024) {
+        setSidebarOpen(false);
+      }
+      handleRun(normalized);
+    },
+    [flushActiveEditorBuffer, handleRun, viewport.width]
   );
 
   const handleCreateFile = useCallback(
@@ -935,6 +1009,12 @@ export default function App() {
 
       activeFileRef.current = newFile.name;
       setActiveFileName(newFile.name);
+      const createdLang = detectLanguageFromFileName(newFile.name);
+      if (createdLang) {
+        setLanguage(createdLang);
+        lastRunnableRef.current = newFile.name;
+        setLastRunnableFile(newFile.name);
+      }
 
       if (newFolders.length > 0) {
         syncEntryLocalStorage(nextMap, now);
@@ -1024,6 +1104,24 @@ export default function App() {
         activeFileRef.current = nextName;
         setActiveFileName(nextName);
       }
+      if (editorMountedFileRef.current === oldName) {
+        editorMountedFileRef.current = nextName;
+      }
+      if (lastRunnableRef.current === oldName) {
+        if (isRunnableSourceFile(nextName)) {
+          lastRunnableRef.current = nextName;
+          setLastRunnableFile(nextName);
+        } else {
+          lastRunnableRef.current = primaryEntryFile;
+          setLastRunnableFile(primaryEntryFile);
+        }
+      }
+      setLastRunFile((prev) => (prev === oldName ? nextName : prev));
+      const renamedLang =
+        activeFileRef.current === nextName ? detectLanguageFromFileName(nextName) : null;
+      if (renamedLang) {
+        setLanguage(renamedLang);
+      }
 
       syncEntryLocalStorage(nextMap, now);
       void renameFileInIdb(oldName, renamedFile, folderUpserts)
@@ -1032,7 +1130,13 @@ export default function App() {
       showVfsStatus(`Переименовано: ${nextName}`);
       return { ok: true };
     },
-    [flushActiveEditorBuffer, reportStorageError, showVfsStatus, syncEntryLocalStorage]
+    [
+      flushActiveEditorBuffer,
+      primaryEntryFile,
+      reportStorageError,
+      showVfsStatus,
+      syncEntryLocalStorage,
+    ]
   );
 
   const handleDeleteFile = useCallback(
@@ -1057,6 +1161,11 @@ export default function App() {
         activeFileRef.current = primaryEntryFile;
         setActiveFileName(primaryEntryFile);
       }
+      if (lastRunnableRef.current === name) {
+        lastRunnableRef.current = primaryEntryFile;
+        setLastRunnableFile(primaryEntryFile);
+      }
+      setLastRunFile((prev) => (prev === name ? null : prev));
 
       void deleteFileFromIdb(name)
         .then(() => setStorageError(null))
@@ -1132,9 +1241,18 @@ export default function App() {
 
       const remappedActive = result.pathRemap.get(activeFileRef.current);
       if (remappedActive) {
+        if (editorMountedFileRef.current === activeFileRef.current) {
+          editorMountedFileRef.current = remappedActive;
+        }
         activeFileRef.current = remappedActive;
         setActiveFileName(remappedActive);
       }
+      const remappedRunnable = result.pathRemap.get(lastRunnableRef.current);
+      if (remappedRunnable) {
+        lastRunnableRef.current = remappedRunnable;
+        setLastRunnableFile(remappedRunnable);
+      }
+      setLastRunFile((prev) => (prev ? (result.pathRemap.get(prev) ?? prev) : prev));
 
       setRecentVfsChanges((prev) => {
         let changed = false;
@@ -1189,6 +1307,11 @@ export default function App() {
         activeFileRef.current = primaryEntryFile;
         setActiveFileName(primaryEntryFile);
       }
+      if (!result.nextFilesMap[lastRunnableRef.current]) {
+        lastRunnableRef.current = primaryEntryFile;
+        setLastRunnableFile(primaryEntryFile);
+      }
+      setLastRunFile((prev) => (prev && !result.nextFilesMap[prev] ? null : prev));
 
       if (result.fileDeletes.length > 0) {
         const deletedSet = new Set(result.fileDeletes);
@@ -1285,12 +1408,41 @@ export default function App() {
         return;
       }
 
+      if (lower === 'run' || lower.startsWith('run ')) {
+        let arg = trimmed.slice(3).trim();
+        if (
+          (arg.startsWith('"') && arg.endsWith('"')) ||
+          (arg.startsWith("'") && arg.endsWith("'"))
+        ) {
+          arg = arg.slice(1, -1).trim();
+        }
+        if (!arg) {
+          handleRun();
+          return;
+        }
+        const normalizedTarget = normalizePath(arg);
+        const targetFile = filesRef.current[normalizedTarget];
+        if (!targetFile) {
+          appendChunk('stderr', `Запуск: файл «${normalizedTarget || arg}» не найден.\n`);
+          return;
+        }
+        if (!isRunnableSourceFile(targetFile.name)) {
+          appendChunk(
+            'stderr',
+            `Запуск: файл «${targetFile.name}» не является исходником C/C++ (.c, .cpp, .cc, .cxx).\n`
+          );
+          return;
+        }
+        handleRunFile(targetFile.name);
+        return;
+      }
+
       appendChunk(
         'stderr',
-        `Неизвестная команда: «${trimmed}». Доступно: hexdump <путь к файлу>, clear\n`
+        `Неизвестная команда: «${trimmed}». Доступно: run <файл>, hexdump <путь к файлу>, clear\n`
       );
     },
-    [appendChunk, handleClearConsole, handleHexDumpFile, status]
+    [appendChunk, handleClearConsole, handleHexDumpFile, handleRun, handleRunFile, status]
   );
 
   const handleImportFiles = useCallback(
@@ -1335,9 +1487,11 @@ export default function App() {
 
           const first = importedFiles[0];
           const detectedLang = detectLanguageFromFileName(first.name);
-          if (first.name === 'main.cpp' || first.name === 'main.c') {
+          if (detectedLang) {
             stopActiveSession();
-            if (detectedLang) setLanguage(detectedLang);
+            setLanguage(detectedLang);
+            lastRunnableRef.current = first.name;
+            setLastRunnableFile(first.name);
           }
 
           activeFileRef.current = first.name;
@@ -1439,11 +1593,15 @@ export default function App() {
 
   const handleJumpToDiagnostic = useCallback(
     (line: number, column?: number | null) => {
-      const diagFile = diagnostics.find((d) => d.line === line)?.file ?? primaryEntryFile;
+      const diagFile =
+        diagnostics.find((d) => d.line === line)?.file ?? lastRunFile ?? runTargetFile;
       if (diagFile && filesRef.current[diagFile] && activeFileRef.current !== diagFile) {
         flushActiveEditorBuffer();
         activeFileRef.current = diagFile;
         setActiveFileName(diagFile);
+        if (effectiveLayout === 'tabs') {
+          setActiveTab('editor');
+        }
         setTimeout(() => editorRef.current?.jumpToLine(line, column), 50);
       } else if (effectiveLayout === 'tabs') {
         setActiveTab('editor');
@@ -1452,7 +1610,7 @@ export default function App() {
         editorRef.current?.jumpToLine(line, column);
       }
     },
-    [diagnostics, effectiveLayout, flushActiveEditorBuffer, primaryEntryFile]
+    [diagnostics, effectiveLayout, flushActiveEditorBuffer, lastRunFile, runTargetFile]
   );
 
   const handleSelectTemplate = useCallback(
@@ -1479,6 +1637,8 @@ export default function App() {
       setFilesMap(nextMap);
       activeFileRef.current = targetEntry;
       setActiveFileName(targetEntry);
+      lastRunnableRef.current = targetEntry;
+      setLastRunnableFile(targetEntry);
       setRecentVfsChanges({});
 
       if (autosaveEnabledRef.current) {
@@ -1632,12 +1792,13 @@ export default function App() {
   };
 
   const fileModeLabel = useMemo(() => {
-    if (activeFileName === 'main.cpp') return `C++ (${currentStandard})`;
-    if (activeFileName === 'main.c') return `C (${currentStandard})`;
-    if (isCppSyntaxFile(activeFileName)) return 'C/C++';
+    const detected = detectLanguageFromFileName(activeFileName);
+    if (detected === 'cpp') return `C++ (${standards.cpp})`;
+    if (detected === 'c') return `C (${standards.c})`;
+    if (isCppSyntaxFile(activeFileName)) return 'Заголовок C/C++';
     if (currentFile?.isBinary || isBinaryFileName(activeFileName)) return 'Бинарный · только чтение';
     return 'Текст';
-  }, [activeFileName, currentFile?.isBinary, currentStandard]);
+  }, [activeFileName, currentFile?.isBinary, standards.c, standards.cpp]);
 
   return (
     <div
@@ -1663,15 +1824,22 @@ export default function App() {
         sidebarOpen={sidebarOpen}
         fileCount={sortedFiles.length}
         recentChangeCount={recentChangeCount}
+        runTargetFile={runTargetFile}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onChangeLanguage={(lang) => {
           stopActiveSession();
           flushActiveEditorBuffer();
           setLanguage(lang);
           const nextEntry = lang === 'cpp' ? 'main.cpp' : 'main.c';
-          if (activeFileRef.current === 'main.cpp' || activeFileRef.current === 'main.c') {
+          const activeLang = detectLanguageFromFileName(activeFileRef.current);
+          if (activeLang && activeLang !== lang) {
             activeFileRef.current = nextEntry;
             setActiveFileName(nextEntry);
+            lastRunnableRef.current = nextEntry;
+            setLastRunnableFile(nextEntry);
+          } else if (!activeLang) {
+            lastRunnableRef.current = nextEntry;
+            setLastRunnableFile(nextEntry);
           }
           setDiagnostics([]);
           if (status === 'running' || status === 'compiling') {
@@ -1741,11 +1909,13 @@ export default function App() {
           folders={folderList}
           activeFileName={activeFileName}
           primaryEntryFile={primaryEntryFile}
+          runTargetFile={runTargetFile}
           recentChanges={recentVfsChanges}
           storageError={storageError}
           statusMessage={vfsStatusMessage}
           onClose={() => setSidebarOpen(false)}
           onSelectFile={handleSelectFile}
+          onRunFile={handleRunFile}
           onCreateFile={handleCreateFile}
           onRenameFile={handleRenameFile}
           onDeleteFile={handleDeleteFile}
@@ -1793,16 +1963,16 @@ export default function App() {
             {/* Editor sub-header: active file info + back to entry + Autosave toggle + Word Wrap + Format */}
             <div className="flex min-h-[44px] shrink-0 items-center justify-between gap-2 border-b border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 @[360px]:px-3.5">
               <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-xs">
-                {activeFileName !== primaryEntryFile && (
+                {activeFileName !== runTargetFile && (
                   <button
                     type="button"
-                    onClick={() => handleSelectFile(primaryEntryFile)}
-                    aria-label={`Вернуться к ${primaryEntryFile}`}
-                    title={`Перейти к ${primaryEntryFile}`}
+                    onClick={() => handleSelectFile(runTargetFile)}
+                    aria-label={`Вернуться к ${runTargetFile}`}
+                    title={`Перейти к файлу запуска: ${runTargetFile}`}
                     className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-[var(--app-border)] bg-[var(--app-elevated)] px-2 font-mono text-[11px] font-medium text-[var(--app-text-secondary)] transition-colors hover:bg-[var(--app-hover)] hover:text-[var(--app-text)]"
                   >
                     <ArrowLeft className="h-3 w-3" />
-                    <span className="hidden @[480px]:inline">{primaryEntryFile}</span>
+                    <span className="hidden @[480px]:inline max-w-[140px] truncate">{runTargetFile}</span>
                   </button>
                 )}
                 <span
@@ -1904,8 +2074,8 @@ export default function App() {
                 ref={editorRef}
                 value={currentContent}
                 onChange={(next) => {
-                  const active = activeFileRef.current;
-                  if (filesRef.current[active]?.isBinary) return;
+                  const active = editorMountedFileRef.current;
+                  if (!filesRef.current[active] || filesRef.current[active].isBinary) return;
                   userEditedBeforeHydrationRef.current = true;
                   const updatedFile = createVirtualFile(active, next);
                   const nextMap = { ...filesRef.current, [active]: updatedFile };
@@ -1988,6 +2158,7 @@ export default function App() {
               exitReason={exitReason}
               fontSize={fontSize}
               files={sortedFiles}
+              lastRunFile={lastRunFile}
               onSendInput={(line) => void handleSendInput(line)}
               onSendEof={() => void handleSendEof()}
               onStop={() => void handleStop()}

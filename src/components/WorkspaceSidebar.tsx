@@ -16,6 +16,7 @@ import {
   FolderPlus,
   MoreHorizontal,
   Pencil,
+  Play,
   Trash2,
   Upload,
   X,
@@ -34,6 +35,7 @@ import {
   getParentFolderPaths,
   isBinaryFileName,
   isCppSyntaxFile,
+  isRunnableSourceFile,
   validateFileName,
   validateFolderName,
 } from '../vfs/vfsHelpers';
@@ -46,11 +48,13 @@ interface WorkspaceSidebarProps {
   folders: VirtualFolder[];
   activeFileName: string;
   primaryEntryFile: string;
+  runTargetFile: string;
   recentChanges: Record<string, VfsChangeKind>;
   storageError: string | null;
   statusMessage: string | null;
   onClose: () => void;
   onSelectFile: (name: string) => void;
+  onRunFile: (name: string) => void;
   onCreateFile: (name: string) => { ok: boolean; error?: string };
   onRenameFile: (oldName: string, newName: string) => { ok: boolean; error?: string };
   onDeleteFile: (name: string) => void;
@@ -87,11 +91,13 @@ export function WorkspaceSidebar({
   folders,
   activeFileName,
   primaryEntryFile,
+  runTargetFile,
   recentChanges,
   storageError,
   statusMessage,
   onClose,
   onSelectFile,
+  onRunFile,
   onCreateFile,
   onRenameFile,
   onDeleteFile,
@@ -343,6 +349,8 @@ export function WorkspaceSidebar({
     const file = node.file;
     const isActive = file.name === activeFileName;
     const isProtectedEntry = file.name === primaryEntryFile;
+    const isRunTarget = file.name === runTargetFile;
+    const canRun = isRunnableSourceFile(file.name);
     const changeBadge = recentChanges[file.name];
     const isRenaming = renameTarget?.kind === 'file' && renameTarget.path === file.name;
     const isConfirmingDelete = confirmDelete?.kind === 'file' && confirmDelete.path === file.name;
@@ -439,8 +447,13 @@ export function WorkspaceSidebar({
               </div>
               <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[var(--app-text-muted)] tabular-nums">
                 <span>{formatFileSize(file.size)}</span>
-                {isProtectedEntry && (
-                  <span className="font-sans font-medium text-[var(--app-accent)]">· запуск</span>
+                {isRunTarget && (
+                  <span
+                    data-testid="vfs-run-badge"
+                    className="font-sans font-medium text-[var(--app-accent)]"
+                  >
+                    · запуск
+                  </span>
                 )}
                 {changeBadge === 'created' && (
                   <span className="font-sans font-semibold text-emerald-600 dark:text-emerald-400">
@@ -482,6 +495,23 @@ export function WorkspaceSidebar({
         {/* Touch-friendly per-file action tray (>= 44px targets) */}
         {isActionsOpen && !isConfirmingDelete && (
           <div className="grid grid-cols-2 gap-1 border-t border-[var(--app-border)]/70 p-1.5">
+            {canRun && (
+              <button
+                type="button"
+                data-testid={`vfs-run-${file.name}`}
+                onClick={() => {
+                  onRunFile(file.name);
+                  setExpandedActions(null);
+                }}
+                aria-label={`Запустить ${file.name}`}
+                title={`Скомпилировать и запустить ${file.name}`}
+                className="col-span-2 inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-md bg-[var(--app-accent)] px-2.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--app-accent-hover)]"
+              >
+                <Play className="h-3.5 w-3.5 shrink-0 fill-current" />
+                <span className="truncate">Запустить файл</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
