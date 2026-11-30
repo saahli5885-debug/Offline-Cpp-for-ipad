@@ -269,20 +269,23 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
     <section
       aria-label="Консоль вывода и отчёт об ошибках"
       data-testid="console-panel"
-      className="flex h-full w-full flex-col bg-[var(--app-console)]"
+      className="@container flex h-full w-full flex-col bg-[var(--app-console)]"
     >
-      {/* Console pane header (touch targets >= 44px) */}
-      <div className="flex min-h-[44px] shrink-0 items-center justify-between gap-2 border-b border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 sm:px-3.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="text-xs font-semibold text-[var(--app-text)] whitespace-nowrap">
+      {/* Console pane header (touch targets >= 44px; adapts to pane width via @container) */}
+      <div
+        data-testid="console-header"
+        className="flex min-h-[44px] shrink-0 items-center justify-between gap-1.5 border-b border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 @[360px]:gap-2 @[360px]:px-3.5"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden @[360px]:gap-2">
+          <span className="shrink-0 text-xs font-semibold text-[var(--app-text)] whitespace-nowrap">
             Консоль
           </span>
-          <span aria-hidden="true" className="text-[var(--app-text-muted)]">
+          <span aria-hidden="true" className="hidden @[340px]:inline shrink-0 text-[var(--app-text-muted)]">
             ·
           </span>
           <span
             data-testid="console-status"
-            className={`truncate text-xs tabular-nums ${
+            className={`hidden @[340px]:inline min-w-0 truncate text-xs tabular-nums ${
               status === 'compile_error' || status === 'error'
                 ? 'font-medium text-rose-600 dark:text-rose-400'
                 : status === 'running'
@@ -296,7 +299,7 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+        <div className="flex shrink-0 items-center gap-0.5 @[360px]:gap-1">
           {status === 'running' && (
             <button
               type="button"
@@ -333,7 +336,7 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
             }`}
           >
             <Binary className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden min-[460px]:inline">Hex-дамп</span>
+            <span className="hidden @[310px]:inline">Hex-дамп</span>
             <ChevronDown className="h-3 w-3 shrink-0 opacity-75" />
           </button>
 
@@ -412,7 +415,7 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
             ) : (
               <Copy className="h-3.5 w-3.5" />
             )}
-            <span className="hidden sm:inline">{copied ? 'Скопировано' : 'Копировать'}</span>
+            <span className="hidden @[480px]:inline">{copied ? 'Скопировано' : 'Копировать'}</span>
           </button>
 
           <button
@@ -423,7 +426,7 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
             className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-[var(--app-text-secondary)] transition-colors hover:bg-[var(--app-hover)] hover:text-[var(--app-text)] whitespace-nowrap"
           >
             <Trash2 className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Очистить</span>
+            <span className="hidden @[480px]:inline">Очистить</span>
           </button>
         </div>
       </div>
@@ -752,7 +755,7 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
             className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1 rounded-md border border-[var(--app-border-strong)] bg-[var(--app-elevated)] px-2.5 text-xs font-medium text-[var(--app-text)] transition-colors hover:bg-[var(--app-hover)] disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap"
           >
             <CornerDownLeft className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Выполнить</span>
+            <span className="hidden @[280px]:inline">Выполнить</span>
           </button>
         </form>
       )}

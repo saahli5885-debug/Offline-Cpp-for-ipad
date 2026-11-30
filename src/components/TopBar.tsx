@@ -198,9 +198,9 @@ export function TopBar({
   };
 
   return (
-    <header className="flex h-13 shrink-0 items-center justify-between gap-2 sm:gap-3 border-b border-[var(--app-border)] bg-[var(--app-surface)] px-2 sm:px-3.5">
+    <header className="flex h-13 shrink-0 items-center justify-between gap-1 min-[420px]:gap-1.5 sm:gap-3 border-b border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 min-[420px]:px-2 sm:px-3.5">
       {/* Left zone: Files drawer toggle + Brand + Language switch + Standard */}
-      <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
+      <div className="flex min-w-0 items-center gap-1 min-[420px]:gap-1.5 sm:gap-2.5 overflow-hidden">
         <button
           type="button"
           data-testid="toggle-files-button"
@@ -216,7 +216,7 @@ export function TopBar({
           }`}
         >
           <FolderOpen className="h-4 w-4 shrink-0" />
-          <span className="hidden sm:inline">Файлы</span>
+          <span className="hidden md:inline">Файлы</span>
           <span className="hidden min-[560px]:inline font-mono text-[11px] opacity-75 tabular-nums">
             {fileCount}
           </span>
@@ -230,7 +230,7 @@ export function TopBar({
           )}
         </button>
 
-        <span className="hidden min-[430px]:inline text-sm font-bold tracking-tight text-[var(--app-text)] whitespace-nowrap shrink-0">
+        <span className="hidden min-[540px]:inline text-sm font-bold tracking-tight text-[var(--app-text)] whitespace-nowrap shrink-0">
           C++ Studio
         </span>
 
@@ -243,7 +243,7 @@ export function TopBar({
             type="button"
             aria-pressed={language === 'cpp'}
             onClick={() => onChangeLanguage('cpp')}
-            className={`rounded-md px-2 sm:px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+            className={`rounded-md px-1.5 sm:px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
               language === 'cpp'
                 ? 'bg-[var(--app-elevated)] text-[var(--app-text)] shadow-xs'
                 : 'text-[var(--app-text-secondary)] hover:text-[var(--app-text)]'
@@ -255,7 +255,7 @@ export function TopBar({
             type="button"
             aria-pressed={language === 'c'}
             onClick={() => onChangeLanguage('c')}
-            className={`rounded-md px-2 sm:px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+            className={`rounded-md px-1.5 sm:px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
               language === 'c'
                 ? 'bg-[var(--app-elevated)] text-[var(--app-text)] shadow-xs'
                 : 'text-[var(--app-text-secondary)] hover:text-[var(--app-text)]'
@@ -265,7 +265,7 @@ export function TopBar({
           </button>
         </div>
 
-        <label className="hidden sm:block shrink-0">
+        <label className="hidden min-[720px]:block shrink-0">
           <span className="sr-only">Стандарт компилятора</span>
           <select
             aria-label="Стандарт компилятора"
@@ -283,9 +283,9 @@ export function TopBar({
       </div>
 
       {/* Right zone: Utilities + Primary CTA */}
-      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-        {/* Examples dropdown (visible on >= md, also inside More menu on narrow screens) */}
-        <div ref={templatesMenuRef} className="relative hidden md:block">
+      <div className="flex shrink-0 items-center gap-1 min-[420px]:gap-1.5 sm:gap-2">
+        {/* Examples dropdown (visible on >= 920px, also inside More menu on narrower screens) */}
+        <div ref={templatesMenuRef} className="relative hidden min-[920px]:block">
           <button
             type="button"
             aria-expanded={templatesOpen}
@@ -351,8 +351,8 @@ export function TopBar({
           </button>
         </div>
 
-        {/* 3-mode Layout Picker (Рядом / Сверху и снизу / Вкладки / Авто) */}
-        <div ref={layoutMenuRef} className="relative">
+        {/* 3-mode Layout Picker (Рядом / Сверху и снизу / Вкладки / Авто; inside More menu on < 420px) */}
+        <div ref={layoutMenuRef} className="relative hidden min-[420px]:block">
           <button
             type="button"
             aria-label={activeLayoutLabel}
@@ -408,13 +408,13 @@ export function TopBar({
           )}
         </div>
 
-        {/* Magic Keyboard shortcuts button on >= lg */}
+        {/* Magic Keyboard shortcuts button on >= 1080px */}
         <button
           type="button"
           onClick={onOpenShortcuts}
           aria-label="Горячие клавиши Magic Keyboard"
           title="Горячие клавиши Magic Keyboard"
-          className="hidden lg:inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--app-border-strong)] bg-[var(--app-elevated)] text-[var(--app-text-secondary)] transition-colors hover:bg-[var(--app-hover)] hover:text-[var(--app-text)] shrink-0"
+          className="hidden min-[1080px]:inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--app-border-strong)] bg-[var(--app-elevated)] text-[var(--app-text-secondary)] transition-colors hover:bg-[var(--app-hover)] hover:text-[var(--app-text)] shrink-0"
         >
           <Keyboard className="h-4 w-4" />
         </button>
@@ -441,15 +441,15 @@ export function TopBar({
           <Download className="h-4 w-4" />
         </button>
 
-        {/* PWA Install / Offline guide (auto-hides in standalone mode; inside More menu on < sm) */}
+        {/* PWA Install / Offline guide (auto-hides in standalone mode; inside More menu on < 600px) */}
         <PWAInstallButton
           offlineReady={offlineReady}
           isOnline={isOnline}
-          className="hidden sm:inline-flex"
+          className="hidden min-[600px]:inline-flex"
         />
 
-        {/* Multi-Theme Selector (6 curated IDE themes; also in More menu on <430px) */}
-        <div ref={themeMenuRef} className="relative hidden min-[430px]:block">
+        {/* Multi-Theme Selector (6 curated IDE themes; also in More menu on < 480px) */}
+        <div ref={themeMenuRef} className="relative hidden min-[480px]:block">
           <button
             type="button"
             aria-label={`Выбрать тему оформления (текущая: ${activeTheme.name})`}
@@ -600,8 +600,8 @@ export function TopBar({
               role="menu"
               className="absolute right-0 z-30 mt-1.5 max-h-[75dvh] w-64 overflow-y-auto rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] p-1.5 shadow-lg"
             >
-              {/* Standard selector on narrow screens (< sm) */}
-              <div className="flex items-center justify-between px-2.5 py-2 sm:hidden">
+              {/* Standard selector on narrow screens (< 720px) */}
+              <div className="flex items-center justify-between px-2.5 py-2 min-[720px]:hidden">
                 <span className="text-xs text-[var(--app-text-secondary)]">Стандарт</span>
                 <select
                   aria-label="Стандарт компилятора в меню"
@@ -704,7 +704,7 @@ export function TopBar({
                   onOpenShortcuts();
                   setMoreOpen(false);
                 }}
-                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--app-text)] hover:bg-[var(--app-hover)] lg:hidden"
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--app-text)] hover:bg-[var(--app-hover)] min-[1080px]:hidden"
               >
                 <Keyboard className="h-3.5 w-3.5 text-[var(--app-text-secondary)]" />
                 <span>Клавиши Magic Keyboard</span>
@@ -714,12 +714,45 @@ export function TopBar({
                 offlineReady={offlineReady}
                 isOnline={isOnline}
                 variant="menuitem"
-                className="flex sm:hidden"
+                className="flex min-[600px]:hidden"
                 onActionComplete={() => setMoreOpen(false)}
               />
 
-              {/* Theme Picker inside More menu on narrow phones (< 430px) */}
-              <div className="min-[430px]:hidden">
+              {/* Layout Picker inside More menu on narrow windows (< 420px) */}
+              <div className="min-[420px]:hidden">
+                <div className="my-1 border-t border-[var(--app-border)]" />
+                <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--app-text-secondary)]">
+                  Раскладка панелей
+                </div>
+                <div className="grid grid-cols-2 gap-1 px-1 py-0.5">
+                  {LAYOUT_OPTIONS.map((option) => {
+                    const isSelected = layoutPreference === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isSelected}
+                        onClick={() => {
+                          onSelectLayout(option.value);
+                          setMoreOpen(false);
+                        }}
+                        className={`flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                          isSelected
+                            ? 'border-[var(--app-accent)] bg-[var(--app-accent-soft)] text-[var(--app-text)]'
+                            : 'border-[var(--app-border)] text-[var(--app-text)] hover:bg-[var(--app-hover)]'
+                        }`}
+                      >
+                        <LayoutIcon layout={option.value} className="h-3.5 w-3.5 shrink-0 opacity-85" />
+                        <span className="truncate">{option.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Theme Picker inside More menu on narrow windows (< 480px) */}
+              <div className="min-[480px]:hidden">
                 <div className="my-1 border-t border-[var(--app-border)]" />
                 <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--app-text-secondary)]">
                   Тема оформления
@@ -755,8 +788,8 @@ export function TopBar({
                 </div>
               </div>
 
-              {/* Examples list inside More menu for narrow screens (< md) */}
-              <div className="md:hidden">
+              {/* Examples list inside More menu for narrow screens (< 920px) */}
+              <div className="min-[920px]:hidden">
                 <div className="my-1 border-t border-[var(--app-border)]" />
                 <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--app-text-secondary)]">
                   Примеры ({language === 'cpp' ? 'C++' : 'C'})
@@ -795,7 +828,7 @@ export function TopBar({
           <button
             type="button"
             onClick={onStop}
-            className="inline-flex h-11 min-w-[44px] items-center gap-1.5 rounded-lg bg-rose-600 px-3 sm:px-3.5 text-xs font-semibold text-white transition-colors hover:bg-rose-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-500 whitespace-nowrap shrink-0"
+            className="inline-flex h-11 min-w-[44px] items-center gap-1.5 rounded-lg bg-rose-600 px-2.5 sm:px-3.5 text-xs font-semibold text-white transition-colors hover:bg-rose-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-500 whitespace-nowrap shrink-0"
           >
             <Square className="h-3 w-3 fill-current" />
             <span>Остановить</span>
@@ -805,7 +838,7 @@ export function TopBar({
             type="button"
             onClick={onRun}
             disabled={isBusy}
-            className="inline-flex h-11 min-w-[44px] items-center gap-1.5 rounded-lg bg-[var(--app-accent)] px-3 sm:px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--app-accent-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-accent)] disabled:opacity-65 whitespace-nowrap shrink-0"
+            className="inline-flex h-11 min-w-[44px] items-center gap-1.5 rounded-lg bg-[var(--app-accent)] px-2.5 sm:px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--app-accent-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-accent)] disabled:opacity-65 whitespace-nowrap shrink-0"
           >
             {status === 'compiling' ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -813,7 +846,7 @@ export function TopBar({
               <Play className="h-3.5 w-3.5 fill-current" />
             )}
             <span>{status === 'compiling' ? 'Сборка...' : 'Запустить'}</span>
-            <span className="hidden md:inline font-mono text-[11px] font-normal text-white/80">
+            <span className="hidden lg:inline font-mono text-[11px] font-normal text-white/80">
               ⌘↵
             </span>
           </button>

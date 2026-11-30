@@ -41,6 +41,7 @@ import {
 interface WorkspaceSidebarProps {
   open: boolean;
   isOverlayDrawer: boolean;
+  topEdgeOffset?: number;
   files: VirtualFile[];
   folders: VirtualFolder[];
   activeFileName: string;
@@ -81,6 +82,7 @@ function FileTypeIcon({ name }: { name: string }) {
 export function WorkspaceSidebar({
   open,
   isOverlayDrawer,
+  topEdgeOffset = 0,
   files,
   folders,
   activeFileName,
@@ -1000,7 +1002,11 @@ export function WorkspaceSidebar({
           onClick={onClose}
           className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
         />
-        <div className="relative z-10 h-full w-[290px] max-w-[85vw] shadow-2xl">
+        <div
+          data-testid="workspace-sidebar-drawer"
+          style={topEdgeOffset > 0 ? { paddingTop: `${topEdgeOffset}px` } : undefined}
+          className="relative z-10 box-border h-full w-[290px] max-w-[85vw] bg-[var(--app-surface)] shadow-2xl transition-[padding-top] duration-150"
+        >
           {sidebarBody}
         </div>
       </div>

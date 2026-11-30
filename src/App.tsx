@@ -1736,6 +1736,7 @@ export default function App() {
         <WorkspaceSidebar
           open={sidebarOpen}
           isOverlayDrawer={viewport.width < 1024}
+          topEdgeOffset={topEdgeOffset}
           files={sortedFiles}
           folders={folderList}
           activeFileName={activeFileName}
@@ -1770,7 +1771,7 @@ export default function App() {
           <section
             aria-label="Панель редактора кода"
             data-testid="editor-pane"
-            className={`flex min-h-0 min-w-0 flex-col overflow-hidden ${
+            className={`@container flex min-h-0 min-w-0 flex-col overflow-hidden ${
               effectiveLayout === 'tabs' && activeTab !== 'editor' ? 'hidden' : 'flex'
             } ${isDragging ? 'pointer-events-none select-none' : ''}`}
             style={
@@ -1790,8 +1791,8 @@ export default function App() {
             }
           >
             {/* Editor sub-header: active file info + back to entry + Autosave toggle + Word Wrap + Format */}
-            <div className="flex min-h-[44px] shrink-0 items-center justify-between gap-2 border-b border-[var(--app-border)] bg-[var(--app-surface)] px-3 sm:px-3.5">
-              <div className="flex min-w-0 items-center gap-2 text-xs">
+            <div className="flex min-h-[44px] shrink-0 items-center justify-between gap-2 border-b border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 @[360px]:px-3.5">
+              <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-xs">
                 {activeFileName !== primaryEntryFile && (
                   <button
                     type="button"
@@ -1801,7 +1802,7 @@ export default function App() {
                     className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-[var(--app-border)] bg-[var(--app-elevated)] px-2 font-mono text-[11px] font-medium text-[var(--app-text-secondary)] transition-colors hover:bg-[var(--app-hover)] hover:text-[var(--app-text)]"
                   >
                     <ArrowLeft className="h-3 w-3" />
-                    <span className="hidden sm:inline">{primaryEntryFile}</span>
+                    <span className="hidden @[480px]:inline">{primaryEntryFile}</span>
                   </button>
                 )}
                 <span
@@ -1810,18 +1811,18 @@ export default function App() {
                 >
                   {activeFileName}
                 </span>
-                <span aria-hidden="true" className="hidden min-[520px]:inline text-[var(--app-text-muted)]">
+                <span aria-hidden="true" className="hidden @[500px]:inline shrink-0 text-[var(--app-text-muted)]">
                   ·
                 </span>
-                <span className="hidden min-[520px]:inline truncate text-[var(--app-text-secondary)]">
+                <span className="hidden @[500px]:inline min-w-0 truncate text-[var(--app-text-secondary)]">
                   {fileModeLabel}
                 </span>
                 {diagSummary.errors > 0 && (
                   <>
-                    <span aria-hidden="true" className="text-[var(--app-text-muted)]">
+                    <span aria-hidden="true" className="shrink-0 text-[var(--app-text-muted)]">
                       ·
                     </span>
-                    <span className="font-medium text-rose-600 tabular-nums whitespace-nowrap dark:text-rose-400">
+                    <span className="shrink-0 font-medium text-rose-600 tabular-nums whitespace-nowrap dark:text-rose-400">
                       Ошибок: {diagSummary.errors}
                     </span>
                   </>
@@ -1852,7 +1853,7 @@ export default function App() {
                   ) : (
                     <CloudCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                   )}
-                  <span className="hidden min-[400px]:inline tabular-nums">
+                  <span className="hidden @[380px]:inline tabular-nums">
                     {autosaveStatus.shortLabel}
                   </span>
                 </button>
@@ -1873,7 +1874,7 @@ export default function App() {
                   }`}
                 >
                   <WrapText className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Перенос</span>
+                  <span className="hidden @[460px]:inline">Перенос</span>
                 </button>
 
                 {currentSyntaxMode === 'cpp' && (
@@ -1889,8 +1890,8 @@ export default function App() {
                     ) : (
                       <AlignLeft className="h-3.5 w-3.5" />
                     )}
-                    <span>{formattedFeedback ? 'Готово' : 'Формат'}</span>
-                    <span className="hidden xl:inline font-mono text-[10px] text-[var(--app-text-muted)]">
+                    <span className="hidden @[310px]:inline">{formattedFeedback ? 'Готово' : 'Формат'}</span>
+                    <span className="hidden @[620px]:inline font-mono text-[10px] text-[var(--app-text-muted)]">
                       ⌘⇧F
                     </span>
                   </button>
