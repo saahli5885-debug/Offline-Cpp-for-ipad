@@ -23,7 +23,11 @@ import { highlightSelectionMatches, searchKeymap } from '@codemirror/search';
 import { cpp } from '@codemirror/lang-cpp';
 import { tags } from '@lezer/highlight';
 import type { CompilerDiagnostic } from '../types/compiler';
-import type { AppTheme } from '../themes/themes';
+import {
+  resolveCommentStyle,
+  type AppTheme,
+  type CommentStylePreset,
+} from '../themes/themes';
 
 export interface CodeEditorHandle {
   focus: () => void;
@@ -35,6 +39,8 @@ interface CodeEditorProps {
   value: string;
   onChange: (next: string) => void;
   theme: AppTheme;
+  commentStylePreset?: CommentStylePreset;
+  commentItalic?: boolean;
   fontSize: number;
   lineWrapping: boolean;
   syntaxMode?: 'cpp' | 'plain';
@@ -91,15 +97,24 @@ const diagnosticLinesField = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 });
 
-function createSyntaxHighlight(theme: AppTheme) {
+function createSyntaxHighlight(
+  theme: AppTheme,
+  commentStylePreset: CommentStylePreset,
+  commentItalic: boolean
+) {
   const s = theme.syntax;
+  const commentStyle = resolveCommentStyle(theme, commentStylePreset, commentItalic);
   return HighlightStyle.define([
     { tag: [tags.keyword, tags.controlKeyword, tags.modifier], color: s.keyword },
     { tag: [tags.typeName, tags.className, tags.namespace], color: s.type },
     { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: s.fn },
     { tag: [tags.string, tags.special(tags.string)], color: s.string },
     { tag: [tags.number, tags.bool, tags.atom], color: s.number },
-    { tag: [tags.comment, tags.lineComment, tags.blockComment], color: s.comment, fontStyle: 'italic' },
+    {
+      tag: [tags.comment, tags.lineComment, tags.blockComment],
+      color: commentStyle.color,
+      fontStyle: commentStyle.fontStyle,
+    },
     { tag: [tags.meta, tags.processingInstruction], color: s.meta },
     { tag: [tags.operator, tags.punctuation], color: s.operator },
     { tag: [tags.variableName, tags.propertyName], color: s.variable },
@@ -163,6 +178,8 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
     value,
     onChange,
     theme,
+    commentStylePreset = 'theme',
+    commentItalic = true,
     fontSize,
     lineWrapping,
     syntaxMode = 'cpp',
@@ -252,7 +269,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
         }),
         themeCompartment.of([
           createEditorTheme(theme, fontSize),
-          syntaxHighlighting(createSyntaxHighlight(theme)),
+          syntaxHighlighting(createSyntaxHighlight(theme, commentStylePreset, commentItalic)),
         ]),
         wrapCompartment.of(lineWrapping ? EditorView.lineWrapping : []),
         keymap.of([
@@ -326,18 +343,18 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
     }
   }, [value]);
 
-  // Sync theme & font size dynamically without remounting editor state/history
+  // Sync theme, comment style, & font size dynamically without remounting editor state/history
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     view.dispatch({
       effects: themeCompartmentRef.current.reconfigure([
         createEditorTheme(theme, fontSize),
-        syntaxHighlighting(createSyntaxHighlight(theme)),
+        syntaxHighlighting(createSyntaxHighlight(theme, commentStylePreset, commentItalic)),
       ]),
     });
     view.requestMeasure();
-  }, [theme, fontSize]);
+  }, [theme, fontSize, commentStylePreset, commentItalic]);
 
   // Sync word wrap dynamically without losing cursor position or undo stack
   useEffect(() => {
@@ -391,6 +408,8 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
       data-wrap={lineWrapping ? 'on' : 'off'}
       data-syntax={syntaxMode}
       data-readonly={readOnly ? 'true' : 'false'}
+      data-comment-preset={commentStylePreset}
+      data-comment-italic={commentItalic ? 'true' : 'false'}
       className="h-full w-full min-w-0 max-w-full box-border overflow-hidden bg-[var(--app-bg)]"
     />
   );

@@ -384,3 +384,58 @@ export function applyThemeToDocument(theme: AppTheme): void {
     metaTheme.setAttribute('content', theme.ui.themeColorMeta);
   }
 }
+
+export type CommentStylePreset = 'theme' | 'contrast' | 'amber' | 'emerald' | 'cyan';
+
+export interface CommentStylePresetOption {
+  id: CommentStylePreset;
+  label: string;
+  description: string;
+}
+
+export const COMMENT_STYLE_PRESETS: CommentStylePresetOption[] = [
+  { id: 'theme', label: 'По теме', description: 'Стандартный цвет темы' },
+  { id: 'contrast', label: 'Контрастный', description: 'Высокая читаемость' },
+  { id: 'amber', label: 'Янтарный', description: 'Тёплый для формул' },
+  { id: 'emerald', label: 'Изумрудный', description: 'Спокойный для конспекта' },
+  { id: 'cyan', label: 'Голубой', description: 'Чёткий акцентный' },
+];
+
+const COMMENT_PRESET_COLORS: Record<
+  Exclude<CommentStylePreset, 'theme'>,
+  { dark: string; light: string }
+> = {
+  contrast: { dark: '#CBD5E1', light: '#334155' },
+  amber: { dark: '#FCD34D', light: '#92400E' },
+  emerald: { dark: '#6EE7B7', light: '#047857' },
+  cyan: { dark: '#67E8F9', light: '#0369A1' },
+};
+
+export function normalizeCommentStylePreset(raw: string | null | undefined): CommentStylePreset {
+  if (
+    raw === 'theme' ||
+    raw === 'contrast' ||
+    raw === 'amber' ||
+    raw === 'emerald' ||
+    raw === 'cyan'
+  ) {
+    return raw;
+  }
+  return 'theme';
+}
+
+export function resolveCommentStyle(
+  theme: AppTheme,
+  preset: CommentStylePreset,
+  italic: boolean
+): { color: string; fontStyle: 'italic' | 'normal' } {
+  const color =
+    preset === 'theme'
+      ? theme.syntax.comment
+      : COMMENT_PRESET_COLORS[preset][theme.mode];
+  return {
+    color,
+    fontStyle: italic ? 'italic' : 'normal',
+  };
+}
+

@@ -22,7 +22,9 @@ import { BrowserCppSession, compileInBrowser } from './runtime/cppEngine';
 import {
   applyThemeToDocument,
   getThemeById,
+  normalizeCommentStylePreset,
   normalizeThemeId,
+  type CommentStylePreset,
   type ThemeId,
 } from './themes/themes';
 import type {
@@ -45,9 +47,12 @@ import {
 import { summarizeDiagnostics } from './utils/diagnostics';
 import { formatCppCode } from './utils/formatCpp';
 import {
+  clampFontSize,
   clampSplitRatio,
   clampTopEdgeOffset,
+  DEFAULT_FONT_SIZE,
   getDefaultSplitRatio,
+  parseFontSizeInput,
   parseTopEdgeOffset,
   resolveEffectiveLayout,
   resolveWordWrap,
@@ -105,6 +110,9 @@ const STORAGE_KEYS = {
   runTargetFile: 'cppstudio.runTargetFile',
   sidebarOpen: 'cppstudio.sidebarOpen',
   topEdgeOffset: 'cppstudio.topEdgeOffset',
+  showFileChangeBadges: 'cppstudio.showFileChangeBadges',
+  commentStylePreset: 'cppstudio.commentStylePreset',
+  commentItalic: 'cppstudio.commentItalic',
 };
 
 const DEFAULT_INPUT_TXT = '10 20 30\nПривет из виртуальной рабочей области!\n';
@@ -201,10 +209,24 @@ export default function App() {
     parseAutosaveEnabled(safeReadStorage(STORAGE_KEYS.autosave, 'true')) ? 'saved' : 'disabled'
   );
 
-  const [fontSize, setFontSize] = useState<number>(() => {
-    const parsed = Number.parseInt(safeReadStorage(STORAGE_KEYS.fontSize, '14'), 10);
-    return Number.isFinite(parsed) && parsed >= 12 && parsed <= 22 ? parsed : 14;
-  });
+  const [fontSize, setFontSize] = useState<number>(() =>
+    parseFontSizeInput(
+      safeReadStorage(STORAGE_KEYS.fontSize, String(DEFAULT_FONT_SIZE)),
+      DEFAULT_FONT_SIZE
+    )
+  );
+
+  const [showFileChangeBadges, setShowFileChangeBadges] = useState<boolean>(
+    () => safeReadStorage(STORAGE_KEYS.showFileChangeBadges, 'true') !== 'false'
+  );
+
+  const [commentStylePreset, setCommentStylePreset] = useState<CommentStylePreset>(() =>
+    normalizeCommentStylePreset(safeReadStorage(STORAGE_KEYS.commentStylePreset, 'theme'))
+  );
+
+  const [commentItalic, setCommentItalic] = useState<boolean>(
+    () => safeReadStorage(STORAGE_KEYS.commentItalic, 'true') !== 'false'
+  );
 
   const [layoutPreference, setLayoutPreference] = useState<LayoutPreference>(() => {
     const saved = safeReadStorage(STORAGE_KEYS.layout, 'auto');
@@ -222,6 +244,11 @@ export default function App() {
     width: typeof window !== 'undefined' ? window.innerWidth : 1440,
     height: typeof window !== 'undefined' ? window.innerHeight : 900,
   }));
+
+  const [visualHeight, setVisualHeight] = useState<number | null>(() => {
+    if (typeof window === 'undefined' || !window.visualViewport) return null;
+    return Math.round(window.visualViewport.height);
+  });
 
   const [editorWidth, setEditorWidth] = useState<number | undefined>(undefined);
 
@@ -321,10 +348,17 @@ export default function App() {
     () => getAutosaveStatusText(autosaveState, lastSavedAt),
     [autosaveState, lastSavedAt]
   );
-  const recentChangeCount = useMemo(
-    () => Object.keys(recentVfsChanges).length,
-    [recentVfsChanges]
+  const visibleRecentVfsChanges = useMemo<Record<string, VfsChangeKind>>(
+    () => (showFileChangeBadges ? recentVfsChanges : {}),
+    [showFileChangeBadges, recentVfsChanges]
   );
+  const recentChangeCount = useMemo(
+    () => Object.keys(visibleRecentVfsChanges).length,
+    [visibleRecentVfsChanges]
+  );
+  const handleClearRecentVfsChanges = useCallback(() => {
+    setRecentVfsChanges({});
+  }, []);
 
   const showVfsStatus = useCallback((message: string) => {
     setVfsStatusMessage(message);
@@ -565,6 +599,18 @@ export default function App() {
     safeWriteStorage(STORAGE_KEYS.topEdgeOffset, String(topEdgeOffset));
   }, [topEdgeOffset]);
 
+  useEffect(() => {
+    safeWriteStorage(STORAGE_KEYS.showFileChangeBadges, String(showFileChangeBadges));
+  }, [showFileChangeBadges]);
+
+  useEffect(() => {
+    safeWriteStorage(STORAGE_KEYS.commentStylePreset, commentStylePreset);
+  }, [commentStylePreset]);
+
+  useEffect(() => {
+    safeWriteStorage(STORAGE_KEYS.commentItalic, String(commentItalic));
+  }, [commentItalic]);
+
   // Immediately flush active file when page is hidden/unloaded (vital for iPad Safari / PWA suspension)
   useEffect(() => {
     const flushIfEnabled = () => {
@@ -606,13 +652,41 @@ export default function App() {
     };
   }, [reportStorageError, syncEntryLocalStorage]);
 
-  // Track viewport resize (iPad Split View transitions & external Full HD monitor attach/detach)
+  // Lock viewport & prevent iPadOS Safari document scrolling/bottom void when topEdgeOffset > 0
   useEffect(() => {
-    const onResize = () => {
-      setViewport({ width: window.innerWidth, height: window.innerHeight });
+    const syncViewport = () => {
+      const vv = window.visualViewport;
+      const nextWidth = Math.round(vv?.width ?? window.innerWidth);
+      const nextHeight = Math.round(vv?.height ?? window.innerHeight);
+      setViewport({ width: nextWidth, height: nextHeight });
+      if (vv) {
+        setVisualHeight(Math.round(vv.height));
+      } else {
+        setVisualHeight(null);
+      }
+      if (window.scrollY !== 0 || window.scrollX !== 0) {
+        window.scrollTo(0, 0);
+      }
+      if (document.documentElement.scrollTop !== 0) {
+        document.documentElement.scrollTop = 0;
+      }
+      if (document.body.scrollTop !== 0) {
+        document.body.scrollTop = 0;
+      }
     };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+
+    syncViewport();
+    const vv = window.visualViewport;
+    window.addEventListener('resize', syncViewport);
+    window.addEventListener('scroll', syncViewport, { passive: true });
+    vv?.addEventListener('resize', syncViewport);
+    vv?.addEventListener('scroll', syncViewport);
+    return () => {
+      window.removeEventListener('resize', syncViewport);
+      window.removeEventListener('scroll', syncViewport);
+      vv?.removeEventListener('resize', syncViewport);
+      vv?.removeEventListener('scroll', syncViewport);
+    };
   }, []);
 
   const stopActiveSession = useCallback(() => {
@@ -1664,7 +1738,11 @@ export default function App() {
   );
 
   const handleChangeFontSize = useCallback((delta: number) => {
-    setFontSize((prev) => Math.max(12, Math.min(22, prev + delta)));
+    setFontSize((prev) => clampFontSize(prev + delta));
+  }, []);
+
+  const handleSetFontSize = useCallback((nextSize: number) => {
+    setFontSize(clampFontSize(nextSize));
   }, []);
 
   // Global Magic Keyboard shortcuts (Cmd on iPadOS/macOS, Ctrl on Windows/Linux)
@@ -1803,8 +1881,11 @@ export default function App() {
   return (
     <div
       data-testid="app-root"
-      style={topEdgeOffset > 0 ? { paddingTop: `${topEdgeOffset}px` } : undefined}
-      className={`box-border flex h-dvh w-full flex-col overflow-hidden bg-[var(--app-surface)] text-[var(--app-text)] transition-[padding-top] duration-150 ${
+      style={{
+        ...(topEdgeOffset > 0 ? { paddingTop: `${topEdgeOffset}px` } : {}),
+        ...(visualHeight !== null ? { height: `${visualHeight}px` } : {}),
+      }}
+      className={`fixed inset-0 box-border flex h-full w-full flex-col overflow-hidden overscroll-none bg-[var(--app-surface)] text-[var(--app-text)] transition-[padding-top] duration-150 ${
         isDragging
           ? effectiveLayout === 'side-by-side'
             ? 'select-none cursor-col-resize'
@@ -1853,6 +1934,7 @@ export default function App() {
         onFormat={handleFormatCode}
         onSelectTheme={(nextTheme) => setThemeId(nextTheme)}
         onChangeFontSize={handleChangeFontSize}
+        onSetFontSize={handleSetFontSize}
         onSelectLayout={(nextLayout) => setLayoutPreference(nextLayout)}
         onDownloadCode={handleDownloadActiveFile}
         onImportFiles={handleImportFiles}
@@ -1910,7 +1992,7 @@ export default function App() {
           activeFileName={activeFileName}
           primaryEntryFile={primaryEntryFile}
           runTargetFile={runTargetFile}
-          recentChanges={recentVfsChanges}
+          recentChanges={visibleRecentVfsChanges}
           storageError={storageError}
           statusMessage={vfsStatusMessage}
           onClose={() => setSidebarOpen(false)}
@@ -1926,6 +2008,7 @@ export default function App() {
           onImportFiles={handleImportFiles}
           onExportFile={handleExportSingleFile}
           onExportAllZip={handleExportAllZip}
+          onClearRecentChanges={handleClearRecentVfsChanges}
           onDismissStorageError={() => setStorageError(null)}
         />
 
@@ -2084,6 +2167,8 @@ export default function App() {
                   scheduleAutosave(updatedFile, nextMap);
                 }}
                 theme={activeTheme}
+                commentStylePreset={commentStylePreset}
+                commentItalic={commentItalic}
                 fontSize={fontSize}
                 lineWrapping={currentFile?.isBinary ? false : effectiveWordWrap}
                 syntaxMode={currentSyntaxMode}
@@ -2175,8 +2260,15 @@ export default function App() {
 
       <SettingsModal
         open={settingsOpen}
+        activeTheme={activeTheme}
         topEdgeOffset={topEdgeOffset}
         onChangeTopEdgeOffset={(val) => setTopEdgeOffset(clampTopEdgeOffset(val))}
+        showFileChangeBadges={showFileChangeBadges}
+        onChangeShowFileChangeBadges={setShowFileChangeBadges}
+        commentStylePreset={commentStylePreset}
+        onChangeCommentStylePreset={setCommentStylePreset}
+        commentItalic={commentItalic}
+        onChangeCommentItalic={setCommentItalic}
         onClose={() => setSettingsOpen(false)}
       />
 

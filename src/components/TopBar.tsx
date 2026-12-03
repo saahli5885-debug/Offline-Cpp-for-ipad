@@ -22,6 +22,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { APP_THEMES, getThemeById, type ThemeId } from '../themes/themes';
+import { MAX_FONT_SIZE, MIN_FONT_SIZE, parseFontSizeInput } from '../utils/layout';
 import type {
   CodeTemplate,
   CompilerStandard,
@@ -84,6 +85,7 @@ interface TopBarProps {
   onFormat: () => void;
   onSelectTheme: (themeId: ThemeId) => void;
   onChangeFontSize: (delta: number) => void;
+  onSetFontSize: (size: number) => void;
   onSelectLayout: (layout: LayoutPreference) => void;
   onDownloadCode: () => void;
   onImportFiles: (files: FileList) => void;
@@ -122,6 +124,7 @@ export function TopBar({
   onFormat,
   onSelectTheme,
   onChangeFontSize,
+  onSetFontSize,
   onSelectLayout,
   onDownloadCode,
   onImportFiles,
@@ -134,6 +137,17 @@ export function TopBar({
   const [layoutOpen, setLayoutOpen] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [fontSizeDraft, setFontSizeDraft] = useState(() => String(fontSize));
+
+  useEffect(() => {
+    setFontSizeDraft(String(fontSize));
+  }, [fontSize]);
+
+  const commitFontSizeDraft = (raw: string) => {
+    const next = parseFontSizeInput(raw, fontSize);
+    onSetFontSize(next);
+    setFontSizeDraft(String(next));
+  };
 
   const templatesMenuRef = useRef<HTMLDivElement | null>(null);
   const layoutMenuRef = useRef<HTMLDivElement | null>(null);
@@ -328,26 +342,49 @@ export function TopBar({
           )}
         </div>
 
-        {/* Font size controls on >= lg */}
+        {/* Font size controls on >= lg (8–24 px with keyboard input) */}
         <div className="hidden lg:flex items-center rounded-lg border border-[var(--app-border-strong)] bg-[var(--app-elevated)]">
           <button
             type="button"
+            disabled={fontSize <= MIN_FONT_SIZE}
             onClick={() => onChangeFontSize(-1)}
             aria-label="Уменьшить шрифт"
-            title="Уменьшить шрифт (⌘-)"
-            className="inline-flex h-8 w-7 items-center justify-center text-[var(--app-text-secondary)] transition-colors hover:text-[var(--app-text)]"
+            title={`Уменьшить шрифт (⌘-, минимум ${MIN_FONT_SIZE})`}
+            className="inline-flex h-8 w-7 items-center justify-center text-[var(--app-text-secondary)] transition-colors hover:text-[var(--app-text)] disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Minus className="h-3.5 w-3.5" />
           </button>
-          <span className="px-1 font-mono text-[11px] text-[var(--app-text-secondary)] tabular-nums">
-            {fontSize}
-          </span>
+          <input
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            data-testid="font-size-input"
+            aria-label={`Размер шрифта (от ${MIN_FONT_SIZE} до ${MAX_FONT_SIZE})`}
+            title={`Размер шрифта: введите число от ${MIN_FONT_SIZE} до ${MAX_FONT_SIZE}`}
+            value={fontSizeDraft}
+            onFocus={(e) => e.currentTarget.select()}
+            onChange={(e) => setFontSizeDraft(e.target.value)}
+            onBlur={() => commitFontSizeDraft(fontSizeDraft)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitFontSizeDraft(fontSizeDraft);
+                e.currentTarget.blur();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setFontSizeDraft(String(fontSize));
+                e.currentTarget.blur();
+              }
+            }}
+            className="h-8 w-8 bg-transparent text-center font-mono text-[11px] font-medium text-[var(--app-text)] tabular-nums outline-none focus:bg-[var(--app-inset)] focus:ring-1 focus:ring-inset focus:ring-[var(--app-accent)]"
+          />
           <button
             type="button"
+            disabled={fontSize >= MAX_FONT_SIZE}
             onClick={() => onChangeFontSize(1)}
             aria-label="Увеличить шрифт"
-            title="Увеличить шрифт (⌘+)"
-            className="inline-flex h-8 w-7 items-center justify-center text-[var(--app-text-secondary)] transition-colors hover:text-[var(--app-text)]"
+            title={`Увеличить шрифт (⌘+, максимум ${MAX_FONT_SIZE})`}
+            className="inline-flex h-8 w-7 items-center justify-center text-[var(--app-text-secondary)] transition-colors hover:text-[var(--app-text)] disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
@@ -619,26 +656,48 @@ export function TopBar({
                 </select>
               </div>
 
-              {/* Font size controls (< lg) */}
+              {/* Font size controls (< lg, 8–24 px with keyboard input) */}
               <div className="flex items-center justify-between px-2.5 py-2 lg:hidden">
                 <span className="text-xs text-[var(--app-text-secondary)]">Размер шрифта</span>
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
+                    disabled={fontSize <= MIN_FONT_SIZE}
                     onClick={() => onChangeFontSize(-1)}
                     aria-label="Уменьшить шрифт в меню"
-                    className="inline-flex h-7 w-7 items-center justify-center rounded border border-[var(--app-border-strong)] text-[var(--app-text)] hover:bg-[var(--app-hover)]"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded border border-[var(--app-border-strong)] text-[var(--app-text)] hover:bg-[var(--app-hover)] disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Minus className="h-3 w-3" />
                   </button>
-                  <span className="w-7 text-center font-mono text-xs tabular-nums text-[var(--app-text)]">
-                    {fontSize}
-                  </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    data-testid="font-size-input-menu"
+                    aria-label={`Размер шрифта в меню (от ${MIN_FONT_SIZE} до ${MAX_FONT_SIZE})`}
+                    value={fontSizeDraft}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => setFontSizeDraft(e.target.value)}
+                    onBlur={() => commitFontSizeDraft(fontSizeDraft)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitFontSizeDraft(fontSizeDraft);
+                        e.currentTarget.blur();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setFontSizeDraft(String(fontSize));
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    className="h-8 w-10 rounded border border-[var(--app-border-strong)] bg-[var(--app-inset)] text-center font-mono text-xs tabular-nums text-[var(--app-text)] outline-none focus:border-[var(--app-accent)]"
+                  />
                   <button
                     type="button"
+                    disabled={fontSize >= MAX_FONT_SIZE}
                     onClick={() => onChangeFontSize(1)}
                     aria-label="Увеличить шрифт в меню"
-                    className="inline-flex h-7 w-7 items-center justify-center rounded border border-[var(--app-border-strong)] text-[var(--app-text)] hover:bg-[var(--app-hover)]"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded border border-[var(--app-border-strong)] text-[var(--app-text)] hover:bg-[var(--app-hover)] disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Plus className="h-3 w-3" />
                   </button>
@@ -696,7 +755,7 @@ export function TopBar({
                 className="flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--app-text)] hover:bg-[var(--app-hover)]"
               >
                 <Settings className="h-3.5 w-3.5 text-[var(--app-text-secondary)]" />
-                <span>Настройки (Верхний отступ iPadOS)</span>
+                <span>Настройки</span>
               </button>
 
               <button

@@ -67,6 +67,26 @@ export function getDefaultSplitRatio(viewportWidth: number): number {
 export const MIN_TOP_EDGE_OFFSET = 0;
 export const MAX_TOP_EDGE_OFFSET = 64;
 
+export const MIN_FONT_SIZE = 8;
+export const MAX_FONT_SIZE = 24;
+export const DEFAULT_FONT_SIZE = 14;
+
+export function clampFontSize(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_FONT_SIZE;
+  return Math.round(Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, value)));
+}
+
+export function parseFontSizeInput(raw: string, fallback = DEFAULT_FONT_SIZE): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return clampFontSize(fallback);
+  if (!/^[+-]?\d+(?:[.,]\d+)?$/.test(trimmed)) {
+    return clampFontSize(fallback);
+  }
+  const parsed = Number.parseFloat(trimmed.replace(',', '.'));
+  if (!Number.isFinite(parsed)) return clampFontSize(fallback);
+  return clampFontSize(parsed);
+}
+
 export function clampTopEdgeOffset(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.round(Math.min(MAX_TOP_EDGE_OFFSET, Math.max(MIN_TOP_EDGE_OFFSET, value)));

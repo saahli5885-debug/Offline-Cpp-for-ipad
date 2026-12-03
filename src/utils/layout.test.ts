@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  clampFontSize,
   clampSplitRatio,
   clampTopEdgeOffset,
   computePortalDropdownPosition,
   getDefaultSplitRatio,
+  parseFontSizeInput,
   parseTopEdgeOffset,
   resolveEffectiveLayout,
   resolveWordWrap,
@@ -87,5 +89,23 @@ test('computePortalDropdownPosition clamps fixed coordinates within viewport bou
   );
   assert.equal(nearLeft.left, 8);
   assert.equal(nearLeft.width, 272);
+});
+
+test('clamps and parses font size input cleanly between 8 and 24 px', () => {
+  assert.equal(clampFontSize(4), 8);
+  assert.equal(clampFontSize(8), 8);
+  assert.equal(clampFontSize(14), 14);
+  assert.equal(clampFontSize(24), 24);
+  assert.equal(clampFontSize(99), 24);
+  assert.equal(clampFontSize(Number.NaN), 14);
+
+  assert.equal(parseFontSizeInput('8', 14), 8);
+  assert.equal(parseFontSizeInput('3', 14), 8);
+  assert.equal(parseFontSizeInput('-10', 14), 8);
+  assert.equal(parseFontSizeInput('24', 14), 24);
+  assert.equal(parseFontSizeInput('50', 14), 24);
+  assert.equal(parseFontSizeInput(' 11 ', 14), 11);
+  assert.equal(parseFontSizeInput('', 16), 16);
+  assert.equal(parseFontSizeInput('abc', 10), 10);
 });
 

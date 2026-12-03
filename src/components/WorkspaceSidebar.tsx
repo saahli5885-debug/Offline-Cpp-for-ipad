@@ -4,6 +4,7 @@ import {
   Archive,
   Binary,
   Check,
+  CheckCheck,
   ChevronDown,
   ChevronRight,
   Download,
@@ -65,6 +66,7 @@ interface WorkspaceSidebarProps {
   onImportFiles: (fileList: FileList) => void;
   onExportFile: (name: string) => void;
   onExportAllZip: () => void;
+  onClearRecentChanges?: () => void;
   onDismissStorageError: () => void;
 }
 
@@ -108,8 +110,10 @@ export function WorkspaceSidebar({
   onImportFiles,
   onExportFile,
   onExportAllZip,
+  onClearRecentChanges,
   onDismissStorageError,
 }: WorkspaceSidebarProps) {
+  const recentChangeCount = Object.keys(recentChanges).length;
   const [createTarget, setCreateTarget] = useState<CreateTarget | null>(null);
   const [newItemName, setNewItemName] = useState('');
   const [createError, setCreateError] = useState<string | null>(null);
@@ -862,6 +866,22 @@ export function WorkspaceSidebar({
 
       {/* Primary Workspace Actions (touch targets >= 44px) */}
       <div className="shrink-0 space-y-1.5 border-b border-[var(--app-border)] p-2">
+        {recentChangeCount > 0 && onClearRecentChanges && (
+          <button
+            type="button"
+            data-testid="vfs-clear-changes-btn"
+            onClick={onClearRecentChanges}
+            className="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 text-xs font-medium text-emerald-700 transition-colors hover:bg-emerald-500/20 dark:text-emerald-300"
+          >
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <CheckCheck className="h-4 w-4 shrink-0" />
+              <span className="truncate">Увидеть все</span>
+            </span>
+            <span className="shrink-0 font-mono text-[11px] font-semibold tabular-nums">
+              {recentChangeCount}
+            </span>
+          </button>
+        )}
         <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
