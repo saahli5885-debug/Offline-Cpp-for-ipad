@@ -9,6 +9,8 @@ import {
   highlightActiveLineGutter,
   keymap,
   lineNumbers,
+  ViewPlugin,
+  type ViewUpdate,
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import {
@@ -17,12 +19,17 @@ import {
   indentOnInput,
   indentUnit,
   syntaxHighlighting,
+  syntaxTree,
 } from '@codemirror/language';
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search';
 import { cpp } from '@codemirror/lang-cpp';
 import { tags } from '@lezer/highlight';
 import type { CompilerDiagnostic } from '../types/compiler';
+import {
+  classifyBetterComment,
+  getBetterCommentClassName,
+} from '../themes/betterComments';
 import {
   resolveCommentStyle,
   type AppTheme,
@@ -41,6 +48,7 @@ interface CodeEditorProps {
   theme: AppTheme;
   commentStylePreset?: CommentStylePreset;
   commentItalic?: boolean;
+  betterCommentsEnabled?: boolean;
   fontSize: number;
   lineWrapping: boolean;
   syntaxMode?: 'cpp' | 'plain';
@@ -97,6 +105,52 @@ const diagnosticLinesField = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 });
 
+function createBetterCommentsExtension(mode: 'dark' | 'light') {
+  const buildDecorations = (view: EditorView): DecorationSet => {
+    const builder = new RangeSetBuilder<Decoration>();
+    const tree = syntaxTree(view.state);
+    for (const { from, to } of view.visibleRanges) {
+      tree.iterate({
+        from,
+        to,
+        enter(node) {
+          if (node.name === 'LineComment') {
+            const text = view.state.doc.sliceString(node.from, node.to);
+            const kind = classifyBetterComment(text);
+            if (kind) {
+              builder.add(
+                node.from,
+                node.to,
+                Decoration.mark({ class: getBetterCommentClassName(kind, mode) })
+              );
+            }
+          }
+        },
+      });
+    }
+    return builder.finish();
+  };
+
+  return ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
+      constructor(view: EditorView) {
+        this.decorations = buildDecorations(view);
+      }
+      update(update: ViewUpdate) {
+        if (
+          update.docChanged ||
+          update.viewportChanged ||
+          syntaxTree(update.startState) !== syntaxTree(update.state)
+        ) {
+          this.decorations = buildDecorations(update.view);
+        }
+      }
+    },
+    { decorations: (v) => v.decorations }
+  );
+}
+
 function createSyntaxHighlight(
   theme: AppTheme,
   commentStylePreset: CommentStylePreset,
@@ -105,18 +159,44 @@ function createSyntaxHighlight(
   const s = theme.syntax;
   const commentStyle = resolveCommentStyle(theme, commentStylePreset, commentItalic);
   return HighlightStyle.define([
-    { tag: [tags.keyword, tags.controlKeyword, tags.modifier], color: s.keyword },
-    { tag: [tags.typeName, tags.className, tags.namespace], color: s.type },
-    { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: s.fn },
-    { tag: [tags.string, tags.special(tags.string)], color: s.string },
-    { tag: [tags.number, tags.bool, tags.atom], color: s.number },
+    { tag: tags.controlKeyword, color: s.controlKeyword ?? s.keyword },
+    {
+      tag: [tags.definitionKeyword, tags.keyword, tags.modifier, tags.operatorKeyword],
+      color: s.keyword,
+    },
+    { tag: [tags.standard(tags.typeName), tags.typeName, tags.className], color: s.type },
+    { tag: tags.namespace, color: s.namespace ?? s.type },
+    {
+      tag: [
+        tags.function(tags.definition(tags.variableName)),
+        tags.function(tags.variableName),
+        tags.function(tags.propertyName),
+      ],
+      color: s.fn,
+    },
+    { tag: [tags.string, tags.special(tags.string), tags.character], color: s.string },
+    { tag: tags.escape, color: s.number },
+    { tag: [tags.number, tags.atom], color: s.number },
+    { tag: [tags.bool, tags.null, tags.self], color: s.bool ?? s.number },
     {
       tag: [tags.comment, tags.lineComment, tags.blockComment],
       color: commentStyle.color,
       fontStyle: commentStyle.fontStyle,
     },
     { tag: [tags.meta, tags.processingInstruction], color: s.meta },
-    { tag: [tags.operator, tags.punctuation], color: s.operator },
+    {
+      tag: [
+        tags.operator,
+        tags.arithmeticOperator,
+        tags.logicOperator,
+        tags.bitwiseOperator,
+        tags.compareOperator,
+        tags.definitionOperator,
+        tags.updateOperator,
+      ],
+      color: s.operator,
+    },
+    { tag: tags.punctuation, color: s.punctuation ?? s.operator },
     { tag: [tags.variableName, tags.propertyName], color: s.variable },
   ]);
 }
@@ -180,6 +260,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
     theme,
     commentStylePreset = 'theme',
     commentItalic = true,
+    betterCommentsEnabled = true,
     fontSize,
     lineWrapping,
     syntaxMode = 'cpp',
@@ -197,6 +278,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
   const wrapCompartmentRef = useRef(new Compartment());
   const langCompartmentRef = useRef(new Compartment());
   const readOnlyCompartmentRef = useRef(new Compartment());
+  const betterCommentsCompartmentRef = useRef(new Compartment());
   const onChangeRef = useRef(onChange);
   const onRunRef = useRef(onRun);
   const onFormatRef = useRef(onFormat);
@@ -238,6 +320,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
     const wrapCompartment = wrapCompartmentRef.current;
     const langCompartment = langCompartmentRef.current;
     const readOnlyCompartment = readOnlyCompartmentRef.current;
+    const betterCommentsCompartment = betterCommentsCompartmentRef.current;
 
     const state = EditorState.create({
       doc: value,
@@ -256,6 +339,11 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
         ),
         readOnlyCompartment.of(
           readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []
+        ),
+        betterCommentsCompartment.of(
+          betterCommentsEnabled && syntaxMode === 'cpp'
+            ? createBetterCommentsExtension(theme.mode)
+            : []
         ),
         diagnosticLinesField,
         EditorView.contentAttributes.of({
@@ -392,6 +480,19 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
     view.requestMeasure();
   }, [readOnly]);
 
+  // Sync Better Comments decorations when toggled, theme mode changes, or syntax mode changes
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: betterCommentsCompartmentRef.current.reconfigure(
+        betterCommentsEnabled && syntaxMode === 'cpp'
+          ? createBetterCommentsExtension(theme.mode)
+          : []
+      ),
+    });
+  }, [betterCommentsEnabled, syntaxMode, theme.mode]);
+
   // Sync error/warning line highlights
   useEffect(() => {
     const view = viewRef.current;
@@ -410,6 +511,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
       data-readonly={readOnly ? 'true' : 'false'}
       data-comment-preset={commentStylePreset}
       data-comment-italic={commentItalic ? 'true' : 'false'}
+      data-better-comments={betterCommentsEnabled ? 'true' : 'false'}
       className="h-full w-full min-w-0 max-w-full box-border overflow-hidden bg-[var(--app-bg)]"
     />
   );

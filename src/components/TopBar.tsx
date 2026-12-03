@@ -60,8 +60,9 @@ const LAYOUT_OPTIONS: LayoutOption[] = [
   { value: 'tabs', label: 'Вкладки', hint: 'Переключение Код / Консоль' },
 ];
 
-const DARK_THEMES = APP_THEMES.filter((t) => t.mode === 'dark');
-const LIGHT_THEMES = APP_THEMES.filter((t) => t.mode === 'light');
+const NOTES_THEMES = APP_THEMES.filter((t) => t.category === 'notes');
+const DARK_THEMES = APP_THEMES.filter((t) => t.category === 'dark');
+const LIGHT_THEMES = APP_THEMES.filter((t) => t.category === 'light');
 
 interface TopBarProps {
   language: Language;
@@ -511,24 +512,26 @@ export function TopBar({
             <div
               role="menu"
               aria-label="Выбор темы оформления"
-              className="absolute right-0 z-30 mt-1.5 w-64 rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] p-1.5 shadow-lg"
+              data-testid="theme-dropdown-menu"
+              className="absolute right-0 z-30 mt-1.5 max-h-[72dvh] w-72 overflow-y-auto overscroll-contain rounded-xl border border-[var(--app-border-strong)] bg-[var(--app-surface)] p-1.5 shadow-lg"
             >
               <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--app-text-secondary)]">
-                Тёмные темы
+                Для конспектов и учёбы
               </div>
-              {DARK_THEMES.map((item) => {
+              {NOTES_THEMES.map((item) => {
                 const isSelected = item.id === themeId;
                 return (
                   <button
                     key={item.id}
                     type="button"
                     role="menuitemradio"
+                    data-testid={`theme-option-${item.id}`}
                     aria-checked={isSelected}
                     onClick={() => {
                       onSelectTheme(item.id);
                       setThemeOpen(false);
                     }}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                    className={`flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
                       isSelected
                         ? 'bg-[var(--app-accent-soft)] text-[var(--app-text)]'
                         : 'text-[var(--app-text)] hover:bg-[var(--app-hover)]'
@@ -536,7 +539,9 @@ export function TopBar({
                   >
                     <span
                       aria-hidden="true"
-                      className="flex h-6 w-8 shrink-0 items-center justify-center gap-0.5 rounded-md border border-white/15 px-1"
+                      className={`flex h-6 w-9 shrink-0 items-center justify-center gap-0.5 rounded-md border px-1 ${
+                        item.mode === 'dark' ? 'border-white/15' : 'border-black/15'
+                      }`}
                       style={{ backgroundColor: item.swatches[0] }}
                     >
                       <span
@@ -546,6 +551,62 @@ export function TopBar({
                       <span
                         className="h-2 w-2 rounded-full"
                         style={{ backgroundColor: item.swatches[2] }}
+                      />
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: item.syntax.fn }}
+                      />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold leading-tight">{item.name}</div>
+                      <div className="truncate text-[11px] text-[var(--app-text-secondary)]">
+                        {item.description}
+                      </div>
+                    </div>
+                    {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--app-accent)]" />}
+                  </button>
+                );
+              })}
+
+              <div className="my-1 border-t border-[var(--app-border)]" />
+              <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--app-text-secondary)]">
+                Цветные тёмные темы
+              </div>
+              {DARK_THEMES.map((item) => {
+                const isSelected = item.id === themeId;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="menuitemradio"
+                    data-testid={`theme-option-${item.id}`}
+                    aria-checked={isSelected}
+                    onClick={() => {
+                      onSelectTheme(item.id);
+                      setThemeOpen(false);
+                    }}
+                    className={`flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                      isSelected
+                        ? 'bg-[var(--app-accent-soft)] text-[var(--app-text)]'
+                        : 'text-[var(--app-text)] hover:bg-[var(--app-hover)]'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="flex h-6 w-9 shrink-0 items-center justify-center gap-0.5 rounded-md border border-white/15 px-1"
+                      style={{ backgroundColor: item.swatches[0] }}
+                    >
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: item.swatches[1] }}
+                      />
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: item.swatches[2] }}
+                      />
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: item.syntax.string }}
                       />
                     </span>
                     <div className="min-w-0 flex-1">
@@ -570,12 +631,13 @@ export function TopBar({
                     key={item.id}
                     type="button"
                     role="menuitemradio"
+                    data-testid={`theme-option-${item.id}`}
                     aria-checked={isSelected}
                     onClick={() => {
                       onSelectTheme(item.id);
                       setThemeOpen(false);
                     }}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                    className={`flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
                       isSelected
                         ? 'bg-[var(--app-accent-soft)] text-[var(--app-text)]'
                         : 'text-[var(--app-text)] hover:bg-[var(--app-hover)]'
@@ -583,7 +645,7 @@ export function TopBar({
                   >
                     <span
                       aria-hidden="true"
-                      className="flex h-6 w-8 shrink-0 items-center justify-center gap-0.5 rounded-md border border-black/15 px-1"
+                      className="flex h-6 w-9 shrink-0 items-center justify-center gap-0.5 rounded-md border border-black/15 px-1"
                       style={{ backgroundColor: item.swatches[0] }}
                     >
                       <span
@@ -593,6 +655,10 @@ export function TopBar({
                       <span
                         className="h-2 w-2 rounded-full"
                         style={{ backgroundColor: item.swatches[2] }}
+                      />
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: item.syntax.fn }}
                       />
                     </span>
                     <div className="min-w-0 flex-1">

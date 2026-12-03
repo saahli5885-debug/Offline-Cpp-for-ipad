@@ -113,6 +113,7 @@ const STORAGE_KEYS = {
   showFileChangeBadges: 'cppstudio.showFileChangeBadges',
   commentStylePreset: 'cppstudio.commentStylePreset',
   commentItalic: 'cppstudio.commentItalic',
+  betterComments: 'cppstudio.betterComments',
 };
 
 const DEFAULT_INPUT_TXT = '10 20 30\nПривет из виртуальной рабочей области!\n';
@@ -226,6 +227,10 @@ export default function App() {
 
   const [commentItalic, setCommentItalic] = useState<boolean>(
     () => safeReadStorage(STORAGE_KEYS.commentItalic, 'true') !== 'false'
+  );
+
+  const [betterCommentsEnabled, setBetterCommentsEnabled] = useState<boolean>(
+    () => safeReadStorage(STORAGE_KEYS.betterComments, 'true') !== 'false'
   );
 
   const [layoutPreference, setLayoutPreference] = useState<LayoutPreference>(() => {
@@ -610,6 +615,10 @@ export default function App() {
   useEffect(() => {
     safeWriteStorage(STORAGE_KEYS.commentItalic, String(commentItalic));
   }, [commentItalic]);
+
+  useEffect(() => {
+    safeWriteStorage(STORAGE_KEYS.betterComments, String(betterCommentsEnabled));
+  }, [betterCommentsEnabled]);
 
   // Immediately flush active file when page is hidden/unloaded (vital for iPad Safari / PWA suspension)
   useEffect(() => {
@@ -2169,6 +2178,7 @@ export default function App() {
                 theme={activeTheme}
                 commentStylePreset={commentStylePreset}
                 commentItalic={commentItalic}
+                betterCommentsEnabled={betterCommentsEnabled}
                 fontSize={fontSize}
                 lineWrapping={currentFile?.isBinary ? false : effectiveWordWrap}
                 syntaxMode={currentSyntaxMode}
@@ -2261,6 +2271,7 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         activeTheme={activeTheme}
+        onSelectTheme={(nextTheme) => setThemeId(nextTheme)}
         topEdgeOffset={topEdgeOffset}
         onChangeTopEdgeOffset={(val) => setTopEdgeOffset(clampTopEdgeOffset(val))}
         showFileChangeBadges={showFileChangeBadges}
@@ -2269,6 +2280,8 @@ export default function App() {
         onChangeCommentStylePreset={setCommentStylePreset}
         commentItalic={commentItalic}
         onChangeCommentItalic={setCommentItalic}
+        betterCommentsEnabled={betterCommentsEnabled}
+        onChangeBetterCommentsEnabled={setBetterCommentsEnabled}
         onClose={() => setSettingsOpen(false)}
       />
 

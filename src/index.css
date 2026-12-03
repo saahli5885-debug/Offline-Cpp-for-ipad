@@ -144,6 +144,75 @@
   background-color: rgba(217, 119, 6, 0.09) !important;
 }
 
+/* Better Comments (умные теги в комментариях // для конспектов) */
+.cm-bc-alert-dark,
+.cm-bc-alert-dark span {
+  color: #FB7185 !important;
+  font-weight: 600;
+}
+.cm-bc-alert-light,
+.cm-bc-alert-light span {
+  color: #DC2626 !important;
+  font-weight: 600;
+}
+
+.cm-bc-question-dark,
+.cm-bc-question-dark span {
+  color: #38BDF8 !important;
+}
+.cm-bc-question-light,
+.cm-bc-question-light span {
+  color: #0284C7 !important;
+}
+
+.cm-bc-highlight-dark,
+.cm-bc-highlight-dark span {
+  color: #34D399 !important;
+  font-weight: 500;
+}
+.cm-bc-highlight-light,
+.cm-bc-highlight-light span {
+  color: #059669 !important;
+  font-weight: 500;
+}
+
+.cm-bc-todo-dark,
+.cm-bc-todo-dark span {
+  color: #FBBF24 !important;
+  font-weight: 600;
+}
+.cm-bc-todo-light,
+.cm-bc-todo-light span {
+  color: #D97706 !important;
+  font-weight: 600;
+}
+
+.cm-bc-heading-dark,
+.cm-bc-heading-dark span {
+  color: #C084FC !important;
+  font-weight: 700;
+  font-style: normal !important;
+}
+.cm-bc-heading-light,
+.cm-bc-heading-light span {
+  color: #7C3AED !important;
+  font-weight: 700;
+  font-style: normal !important;
+}
+
+.cm-bc-strikethrough-dark,
+.cm-bc-strikethrough-dark span {
+  color: #7B8494 !important;
+  text-decoration: line-through;
+  opacity: 0.78;
+}
+.cm-bc-strikethrough-light,
+.cm-bc-strikethrough-light span {
+  color: #64748B !important;
+  text-decoration: line-through;
+  opacity: 0.78;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
