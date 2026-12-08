@@ -12,7 +12,9 @@ import type {
 import {
   CharStreamBuffer,
   createDefaultFormatFlags,
+  StackOverflowError,
   StreamAbortError,
+  WatchdogLimitError,
   type StreamFormatFlags,
 } from './streams';
 import type { VfsRuntimeChangeEvent } from '../vfs/types';
@@ -53,7 +55,11 @@ import {
   type CFileHandle,
 } from './cFileTable';
 
-export { StreamAbortError as RuntimeAbortError } from './streams';
+export {
+  StackOverflowError,
+  StreamAbortError as RuntimeAbortError,
+  WatchdogLimitError,
+} from './streams';
 export { CharStreamBuffer as InteractiveStdin } from './streams';
 
 export const STRING_NPOS = 4294967295; // 0xFFFFFFFF (unsigned size_t(-1))
@@ -391,6 +397,9 @@ export interface RunCallbacks {
   initialFolders?: Iterable<string>;
   onVfsChange?: (event: VfsRuntimeChangeEvent) => void;
   onVfsFinalSync?: (snapshot: Record<string, Uint8Array>) => void;
+  maxSteps?: number;
+  maxCallDepth?: number;
+  yieldEverySteps?: number;
 }
 
 const IOS_APP = 1;
@@ -401,7 +410,9 @@ const IOS_BINARY = 16;
 const IOS_ATE = 32;
 
 const MAX_OUTPUT_BYTES = 256 * 1024;
-const MAX_CALL_DEPTH = 512;
+export const DEFAULT_MAX_EXECUTION_STEPS = 2_000_000;
+export const DEFAULT_MAX_CALL_DEPTH = 512;
+export const DEFAULT_YIELD_EVERY_STEPS = 2_000;
 
 export async function runProgram(program: ProgramNode, callbacks: RunCallbacks): Promise<number> {
   const {
@@ -414,6 +425,22 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
     onVfsChange,
     onVfsFinalSync,
   } = callbacks;
+  const maxSteps =
+    typeof callbacks.maxSteps === 'number' && Number.isFinite(callbacks.maxSteps) && callbacks.maxSteps > 0
+      ? Math.trunc(callbacks.maxSteps)
+      : DEFAULT_MAX_EXECUTION_STEPS;
+  const maxCallDepth =
+    typeof callbacks.maxCallDepth === 'number' &&
+    Number.isFinite(callbacks.maxCallDepth) &&
+    callbacks.maxCallDepth > 0
+      ? Math.trunc(callbacks.maxCallDepth)
+      : DEFAULT_MAX_CALL_DEPTH;
+  const yieldEverySteps =
+    typeof callbacks.yieldEverySteps === 'number' &&
+    Number.isFinite(callbacks.yieldEverySteps) &&
+    callbacks.yieldEverySteps > 0
+      ? Math.trunc(callbacks.yieldEverySteps)
+      : DEFAULT_YIELD_EVERY_STEPS;
 
   // Fresh, atomic per-run VM state (zero leakage across runs)
   const functions = new Map<string, FunctionDecl[]>();
@@ -517,6 +544,7 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
   let outputBytes = 0;
   let stepCounter = 0;
   let callDepth = 0;
+  let terminationGuardTriggered = false;
   let randSeed = 123456789;
 
   const cinStream: StreamVal = {
@@ -548,6 +576,7 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
     if (!text) return;
     outputBytes += text.length;
     if (outputBytes > MAX_OUTPUT_BYTES) {
+      terminationGuardTriggered = true;
       onStderr('\n[Вывод остановлен: превышен лимит 256 КБ]\n');
       throw new StreamAbortError('Превышен лимит вывода (256 КБ)');
     }
@@ -557,14 +586,22 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
 
   const tick = async () => {
     stepCounter += 1;
-    if (stepCounter % 2000 === 0) {
+    if (signal.aborted) {
+      terminationGuardTriggered = true;
+      throw new StreamAbortError('Остановлено пользователем');
+    }
+    if (stepCounter > maxSteps) {
+      terminationGuardTriggered = true;
+      throw new WatchdogLimitError(
+        'Выполнение остановлено: превышен лимит шагов (возможен бесконечный цикл)'
+      );
+    }
+    if (stepCounter % yieldEverySteps === 0) {
+      await new Promise<void>((r) => setTimeout(r, 0));
       if (signal.aborted) {
+        terminationGuardTriggered = true;
         throw new StreamAbortError('Остановлено пользователем');
       }
-      await new Promise<void>((r) => setTimeout(r, 0));
-    }
-    if (signal.aborted) {
-      throw new StreamAbortError('Остановлено пользователем');
     }
   };
 
@@ -1519,6 +1556,9 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
   });
 
   const destroyScope = async (scope: Scope): Promise<void> => {
+    if (signal.aborted || terminationGuardTriggered) {
+      return;
+    }
     for (let i = scope.ownedInOrder.length - 1; i >= 0; i--) {
       const cell = scope.ownedInOrder[i];
       const val = cell.value;
@@ -2926,10 +2966,14 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
     callerScope: Scope,
     thisObj?: StructVal
   ): Promise<RuntimeVal> => {
+    await tick();
     callDepth += 1;
-    if (callDepth > MAX_CALL_DEPTH) {
+    if (callDepth > maxCallDepth) {
       callDepth -= 1;
-      throw new Error(`Stack overflow: превышена максимальная глубина рекурсии (${MAX_CALL_DEPTH})`);
+      terminationGuardTriggered = true;
+      throw new StackOverflowError(
+        `Ошибка времени выполнения: переполнение стека вызовов (бесконечная рекурсия, Stack overflow: лимит ${maxCallDepth})`
+      );
     }
 
     const fnScope = createScope(globalScope, thisObj);
@@ -4313,7 +4357,8 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
             err instanceof ReturnSignal ||
             err instanceof BreakSignal ||
             err instanceof ContinueSignal ||
-            err instanceof StreamAbortError
+            err instanceof StreamAbortError ||
+            err instanceof StackOverflowError
           ) {
             throw err;
           }
@@ -4416,12 +4461,14 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
     }
     throw err;
   } finally {
-    await destroyScope(globalScope);
-    for (const handle of cFileHandles.values()) {
-      if (!handle.closed && handle.dirty) {
-        flushCFileHandle(handle, true);
+    if (!signal.aborted && !terminationGuardTriggered) {
+      await destroyScope(globalScope);
+      for (const handle of cFileHandles.values()) {
+        if (!handle.closed && handle.dirty) {
+          flushCFileHandle(handle, true);
+        }
       }
+      onVfsFinalSync?.(snapshotVirtualFs());
     }
-    onVfsFinalSync?.(snapshotVirtualFs());
   }
 }

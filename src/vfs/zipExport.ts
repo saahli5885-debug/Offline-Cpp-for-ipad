@@ -247,3 +247,11 @@ export async function exportWorkspaceZipToDevice(
   const blob = new Blob([copy.buffer], { type: 'application/zip' });
   return exportBlobToFiles(blob, zipName);
 }
+
+export async function exportJsonBackupToDevice(
+  jsonText: string,
+  fileName: string
+): Promise<'shared' | 'downloaded' | 'cancelled'> {
+  const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+  return exportBlobToFiles(blob, fileName);
+}

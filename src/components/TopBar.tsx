@@ -954,6 +954,9 @@ export function TopBar({
         {status === 'running' ? (
           <button
             type="button"
+            data-testid="stop-button"
+            aria-label="Остановить выполнение программы"
+            title="Остановить выполнение (⌘.)"
             onClick={onStop}
             className="inline-flex h-11 min-w-[44px] items-center gap-1.5 rounded-lg bg-rose-600 px-2.5 sm:px-3.5 text-xs font-semibold text-white transition-colors hover:bg-rose-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-500 whitespace-nowrap shrink-0"
           >

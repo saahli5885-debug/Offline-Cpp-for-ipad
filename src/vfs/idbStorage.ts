@@ -306,3 +306,43 @@ export async function renameFileInIdb(
   const fileDeletes = normalizedOld && normalizedOld !== nextFile.name ? [normalizedOld] : [];
   return applyWorkspaceMutationToIdb([nextFile], fileDeletes, folderUpserts, []);
 }
+
+/**
+ * Atomically replaces all files and folders in IndexedDB inside a single readwrite transaction.
+ * Used when restoring a full JSON workspace backup snapshot so partial state is never written.
+ */
+export async function replaceEntireWorkspaceInIdb(
+  files: VirtualFile[],
+  folders: VirtualFolder[]
+): Promise<void> {
+  const db = await openVfsDb();
+  const fileRecords = files.map(toIdbRecord);
+  const folderRecords = folders.map(toIdbFolderRecord).filter((r) => r.path.length > 0);
+  const stores: string[] = [FILES_STORE];
+  if (db.objectStoreNames.contains(FOLDERS_STORE)) {
+    stores.push(FOLDERS_STORE);
+  }
+
+  return new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(stores, 'readwrite');
+    const filesStore = tx.objectStore(FILES_STORE);
+    filesStore.clear();
+    for (const record of fileRecords) {
+      filesStore.put(record);
+    }
+
+    if (stores.includes(FOLDERS_STORE)) {
+      const foldersStore = tx.objectStore(FOLDERS_STORE);
+      foldersStore.clear();
+      for (const record of folderRecords) {
+        foldersStore.put(record);
+      }
+    }
+
+    tx.oncomplete = () => resolve();
+    tx.onerror = () =>
+      reject(tx.error ?? new Error('Не удалось восстановить рабочую область в IndexedDB.'));
+    tx.onabort = () =>
+      reject(tx.error ?? new Error('Восстановление рабочей области в IndexedDB прервано.'));
+  });
+}

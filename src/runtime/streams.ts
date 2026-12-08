@@ -5,6 +5,23 @@ export class StreamAbortError extends Error {
   }
 }
 
+export class WatchdogLimitError extends StreamAbortError {
+  readonly exitCode = 124;
+  constructor(
+    message = 'Выполнение остановлено: превышен лимит шагов (возможен бесконечный цикл)'
+  ) {
+    super(message);
+    this.name = 'WatchdogLimitError';
+  }
+}
+
+export class StackOverflowError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StackOverflowError';
+  }
+}
+
 export function isCppSpace(ch: string): boolean {
   return (
     ch === ' ' ||
@@ -178,6 +195,10 @@ export class CharStreamBuffer {
       signal.addEventListener('abort', onAbort, { once: true });
       this.waiters.push(onReady);
     });
+
+    if (signal.aborted) {
+      throw new StreamAbortError('Остановлено пользователем');
+    }
 
     return this.pos < this.buffer.length;
   }

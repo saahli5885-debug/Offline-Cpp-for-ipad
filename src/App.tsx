@@ -68,6 +68,7 @@ import {
   putFileToIdb,
   putFoldersBatchToIdb,
   renameFileInIdb,
+  replaceEntireWorkspaceInIdb,
 } from './vfs/idbStorage';
 import type { HexDumpPayload, VfsChangeKind, VirtualFile, VirtualFolder } from './vfs/types';
 import {
@@ -91,7 +92,17 @@ import {
   validateFileName,
   validateFolderName,
 } from './vfs/vfsHelpers';
-import { exportSingleFileToDevice, exportWorkspaceZipToDevice } from './vfs/zipExport';
+import {
+  createWorkspaceBackupSnapshot,
+  getWorkspaceBackupFilename,
+  serializeWorkspaceBackup,
+  type RestoredWorkspaceData,
+} from './vfs/workspaceBackup';
+import {
+  exportJsonBackupToDevice,
+  exportSingleFileToDevice,
+  exportWorkspaceZipToDevice,
+} from './vfs/zipExport';
 
 const STORAGE_KEYS = {
   language: 'cppstudio.language',
@@ -709,8 +720,8 @@ export default function App() {
   const handleStop = useCallback(() => {
     stopActiveSession();
     setStatus('stopped');
-    setExitReason('Остановлено пользователем');
-    appendChunk('system', 'Программа остановлена пользователем.');
+    setExitReason('Выполнение прервано пользователем');
+    appendChunk('system', 'Выполнение прервано пользователем');
   }, [appendChunk, stopActiveSession]);
 
   const flushActiveEditorBuffer = useCallback((): Record<string, VirtualFile> => {
@@ -922,6 +933,7 @@ export default function App() {
         applyRuntimeVfsSnapshot(event.snapshot, false);
       },
       onVfsFinalSync: (snapshot) => {
+        if (sessionRef.current !== session) return;
         applyRuntimeVfsSnapshot(snapshot, true);
       },
       onExit: (msg) => {
@@ -929,7 +941,12 @@ export default function App() {
         sessionRef.current = null;
         setRunDurationMs(msg.durationMs);
         setExitCode(msg.code ?? 0);
-        if (msg.reason) {
+        if (msg.code === 124 && msg.reason) {
+          setExitReason(msg.reason);
+          setStatus('stopped');
+          const timeSuffix = msg.durationMs !== undefined ? ` за ${msg.durationMs} мс` : '';
+          appendChunk('system', `Процесс завершён с кодом 124${timeSuffix}`);
+        } else if (msg.reason) {
           setExitReason(msg.reason);
           setStatus('stopped');
           appendChunk('system', `Процесс завершён: ${msg.reason}`);
@@ -1674,6 +1691,109 @@ export default function App() {
       });
   }, [flushActiveEditorBuffer, reportStorageError, showVfsStatus]);
 
+  const handleExportWorkspaceBackup = useCallback(async (): Promise<{
+    ok: boolean;
+    message?: string;
+    error?: string;
+  }> => {
+    try {
+      const syncedMap = flushActiveEditorBuffer();
+      const snapshot = createWorkspaceBackupSnapshot({
+        filesMap: syncedMap,
+        foldersMap: foldersRef.current,
+        language,
+        standards,
+        entryFile: runTargetFile,
+        activeFile: activeFileRef.current,
+      });
+      const jsonText = serializeWorkspaceBackup(snapshot);
+      const fileName = getWorkspaceBackupFilename();
+      const mode = await exportJsonBackupToDevice(jsonText, fileName);
+      if (mode === 'cancelled') {
+        return { ok: true };
+      }
+      showVfsStatus(`Экспортирован бэкап: ${fileName}`);
+      return {
+        ok: true,
+        message: `Бэкап сохранён: ${fileName} (${snapshot.files.length} ф., ${snapshot.folders.length} п.)`,
+      };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      reportStorageError('Не удалось создать резервную копию', err);
+      return { ok: false, error: detail };
+    }
+  }, [
+    flushActiveEditorBuffer,
+    language,
+    reportStorageError,
+    runTargetFile,
+    showVfsStatus,
+    standards,
+  ]);
+
+  const handleRestoreWorkspaceBackup = useCallback(
+    async (data: RestoredWorkspaceData): Promise<{ ok: boolean; error?: string }> => {
+      stopActiveSession();
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+
+      const now = Date.now();
+      const nextFilesMap: Record<string, VirtualFile> = {};
+      for (const f of data.files) {
+        nextFilesMap[f.name] = f;
+      }
+      const nextFoldersMap: Record<string, VirtualFolder> = {};
+      for (const folder of data.folders) {
+        nextFoldersMap[folder.path] = folder;
+      }
+
+      try {
+        await replaceEntireWorkspaceInIdb(data.files, data.folders);
+        setStorageError(null);
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        reportStorageError('Ошибка записи резервной копии в IndexedDB', err);
+        return { ok: false, error: detail };
+      }
+
+      filesRef.current = nextFilesMap;
+      setFilesMap(nextFilesMap);
+      foldersRef.current = nextFoldersMap;
+      setFoldersMap(nextFoldersMap);
+
+      setLanguage(data.language);
+      setStandards(data.standards);
+
+      activeFileRef.current = data.activeFile;
+      editorMountedFileRef.current = data.activeFile;
+      setActiveFileName(data.activeFile);
+
+      lastRunnableRef.current = data.entryFile;
+      setLastRunnableFile(data.entryFile);
+
+      setRecentVfsChanges({});
+      setDiagnostics([]);
+      setRawCompilerOutput('');
+      setChunks([]);
+      setStatus('idle');
+      setExitCode(null);
+      setExitReason(null);
+      setRunDurationMs(null);
+      setLastRunFile(null);
+
+      syncEntryLocalStorage(nextFilesMap, now);
+      safeWriteStorage(STORAGE_KEYS.lastSavedAt, String(now), undefined, now);
+      setLastSavedAt(now);
+      setAutosaveState(autosaveEnabledRef.current ? 'saved' : 'disabled');
+
+      showVfsStatus(`Восстановлено из бэкапа (${data.files.length} ф.)`);
+      return { ok: true };
+    },
+    [reportStorageError, showVfsStatus, stopActiveSession, syncEntryLocalStorage]
+  );
+
   const handleJumpToDiagnostic = useCallback(
     (line: number, column?: number | null) => {
       const diagFile =
@@ -2282,6 +2402,10 @@ export default function App() {
         onChangeCommentItalic={setCommentItalic}
         betterCommentsEnabled={betterCommentsEnabled}
         onChangeBetterCommentsEnabled={setBetterCommentsEnabled}
+        fileCount={sortedFiles.length}
+        folderCount={folderList.length}
+        onExportWorkspaceBackup={handleExportWorkspaceBackup}
+        onRestoreWorkspaceBackup={handleRestoreWorkspaceBackup}
         onClose={() => setSettingsOpen(false)}
       />
 

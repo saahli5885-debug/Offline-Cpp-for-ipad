@@ -2,7 +2,12 @@ import type { CompilerDiagnostic, Language } from '../types/compiler';
 import type { VfsRuntimeChangeEvent } from '../vfs/types';
 import { CompileError, tokenizeCpp } from './lexer';
 import { parseCpp, type ProgramNode } from './parser';
-import { InteractiveStdin, runProgram, RuntimeAbortError } from './interpreter';
+import {
+  InteractiveStdin,
+  runProgram,
+  RuntimeAbortError,
+  WatchdogLimitError,
+} from './interpreter';
 import { StreamAbortError } from './streams';
 
 export interface BrowserCompileResult {
@@ -21,6 +26,9 @@ export interface BrowserSessionCallbacks {
   initialFolders?: Iterable<string>;
   onVfsChange?: (event: VfsRuntimeChangeEvent) => void;
   onVfsFinalSync?: (snapshot: Record<string, Uint8Array>) => void;
+  maxSteps?: number;
+  maxCallDepth?: number;
+  yieldEverySteps?: number;
   onExit: (result: { code: number | null; durationMs: number; reason?: string }) => void;
 }
 
@@ -137,6 +145,9 @@ export class BrowserCppSession {
       initialFolders: callbacks.initialFolders,
       onVfsChange: callbacks.onVfsChange,
       onVfsFinalSync: callbacks.onVfsFinalSync,
+      maxSteps: callbacks.maxSteps,
+      maxCallDepth: callbacks.maxCallDepth,
+      yieldEverySteps: callbacks.yieldEverySteps,
     })
       .then((exitCode) => {
         if (this.finished) return;
@@ -150,6 +161,15 @@ export class BrowserCppSession {
         if (this.finished) return;
         this.finished = true;
         const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
+        if (err instanceof WatchdogLimitError) {
+          callbacks.onStderr(`\n${err.message}\n`);
+          callbacks.onExit({
+            code: err.exitCode,
+            durationMs,
+            reason: err.message,
+          });
+          return;
+        }
         if (err instanceof RuntimeAbortError || err instanceof StreamAbortError) {
           callbacks.onExit({
             code: null,
