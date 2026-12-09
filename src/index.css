@@ -144,6 +144,55 @@
   background-color: rgba(217, 119, 6, 0.09) !important;
 }
 
+/* Breakpoints & Step-by-Step Debugger highlights */
+.cm-breakpoint-gutter {
+  width: 18px;
+  cursor: pointer;
+}
+
+.cm-breakpoint-gutter .cm-gutterElement {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 2px 0 4px;
+  cursor: pointer;
+}
+
+.cm-lineNumbers .cm-gutterElement {
+  cursor: pointer;
+}
+
+.cm-breakpoint-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background-color: #ef4444;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.28);
+}
+
+.cm-debug-active-line-dark {
+  background-color: rgba(59, 130, 246, 0.24) !important;
+  box-shadow: inset 3px 0 0 #3b82f6;
+}
+
+.cm-debug-active-line-light {
+  background-color: rgba(37, 99, 235, 0.16) !important;
+  box-shadow: inset 3px 0 0 #2563eb;
+}
+
+/* Custom Find & Replace match highlights */
+.cm-find-match {
+  background-color: rgba(250, 204, 21, 0.28);
+  border-radius: 2px;
+}
+
+.cm-find-match-active {
+  background-color: rgba(249, 115, 22, 0.45);
+  outline: 1px solid rgba(249, 115, 22, 0.85);
+  border-radius: 2px;
+}
+
 /* Better Comments (умные теги в комментариях // для конспектов) */
 .cm-bc-alert-dark,
 .cm-bc-alert-dark span {

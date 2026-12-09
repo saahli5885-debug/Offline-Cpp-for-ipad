@@ -12,6 +12,7 @@ import {
   Loader2,
   MessageSquareText,
   Settings,
+  ShieldCheck,
   Smartphone,
   Terminal,
   Upload,
@@ -57,6 +58,8 @@ interface SettingsModalProps {
   onChangeShowConsoleCommandBar: (enabled: boolean) => void;
   autoFitConsoleHeight: boolean;
   onChangeAutoFitConsoleHeight: (enabled: boolean) => void;
+  sanitizerEnabled: boolean;
+  onChangeSanitizerEnabled: (enabled: boolean) => void;
   fileCount: number;
   folderCount: number;
   onExportWorkspaceBackup: () => Promise<{ ok: boolean; message?: string; error?: string }>;
@@ -109,6 +112,8 @@ export function SettingsModal({
   onChangeShowConsoleCommandBar,
   autoFitConsoleHeight,
   onChangeAutoFitConsoleHeight,
+  sanitizerEnabled,
+  onChangeSanitizerEnabled,
   fileCount,
   folderCount,
   onExportWorkspaceBackup,
@@ -833,6 +838,38 @@ export function SettingsModal({
                 <span
                   className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
                     showConsoleCommandBar ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={sanitizerEnabled}
+              data-testid="settings-sanitizer-toggle"
+              onClick={() => onChangeSanitizerEnabled(!sanitizerEnabled)}
+              className="flex min-h-[44px] w-full items-center justify-between gap-3 rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] px-3 py-2 text-left transition-colors hover:bg-[var(--app-hover)]"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--app-text)]">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--app-accent)]" />
+                  <span>Санитайзер памяти</span>
+                </div>
+                <div className="mt-0.5 text-[11px] leading-relaxed text-[var(--app-text-secondary)]">
+                  Проверяет выход за границы массивов, разыменование NULL, double-free, утечки
+                  malloc/new и предупреждает о частых ошибках (if (a = 5), scanf без &amp;)
+                </div>
+              </div>
+              <span
+                aria-hidden="true"
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                  sanitizerEnabled ? 'bg-[var(--app-accent)]' : 'bg-[var(--app-border-strong)]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                    sanitizerEnabled ? 'translate-x-6' : 'translate-x-1'
                   }`}
                 />
               </span>

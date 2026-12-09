@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlignLeft,
   BookOpen,
+  Bug,
   Check,
   ChevronDown,
   Columns2,
@@ -82,6 +83,7 @@ interface TopBarProps {
   onChangeStandard: (std: CompilerStandard) => void;
   onSelectTemplate: (template: CodeTemplate) => void;
   onRun: () => void;
+  onStartDebug: () => void;
   onStop: () => void;
   onFormat: () => void;
   onSelectTheme: (themeId: ThemeId) => void;
@@ -121,6 +123,7 @@ export function TopBar({
   onChangeStandard,
   onSelectTemplate,
   onRun,
+  onStartDebug,
   onStop,
   onFormat,
   onSelectTheme,
@@ -950,7 +953,7 @@ export function TopBar({
           aria-hidden="true"
         />
 
-        {/* Single primary CTA: Запустить / Остановить (>= 44px touch height for iPadOS) */}
+        {/* Primary CTAs: Debug + Run / Stop (>= 44px touch height for iPadOS) */}
         {status === 'running' ? (
           <button
             type="button"
@@ -964,25 +967,39 @@ export function TopBar({
             <span>Остановить</span>
           </button>
         ) : (
-          <button
-            type="button"
-            data-testid="run-button"
-            onClick={onRun}
-            disabled={isBusy}
-            aria-label={runTargetFile ? `Запустить ${runTargetFile}` : 'Запустить'}
-            title={runTargetFile ? `Запустить ${runTargetFile} (⌘↵)` : 'Запустить (⌘↵)'}
-            className="inline-flex h-11 min-w-[44px] items-center gap-1.5 rounded-lg bg-[var(--app-accent)] px-2.5 sm:px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--app-accent-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-accent)] disabled:opacity-65 whitespace-nowrap shrink-0"
-          >
-            {status === 'compiling' ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Play className="h-3.5 w-3.5 fill-current" />
-            )}
-            <span>{status === 'compiling' ? 'Сборка...' : 'Запустить'}</span>
-            <span className="hidden lg:inline font-mono text-[11px] font-normal text-white/80">
-              ⌘↵
-            </span>
-          </button>
+          <div className="flex shrink-0 items-center gap-1 min-[420px]:gap-1.5">
+            <button
+              type="button"
+              data-testid="debug-button"
+              onClick={onStartDebug}
+              disabled={isBusy}
+              aria-label={runTargetFile ? `Отладка ${runTargetFile}` : 'Отладка'}
+              title={runTargetFile ? `Пошаговая отладка ${runTargetFile}` : 'Пошаговая отладка'}
+              className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-lg border border-[var(--app-border-strong)] bg-[var(--app-elevated)] px-2 sm:px-2.5 text-xs font-semibold text-[var(--app-text)] transition-colors hover:bg-[var(--app-hover)] disabled:opacity-55 whitespace-nowrap shrink-0"
+            >
+              <Bug className="h-4 w-4 shrink-0 text-[var(--app-accent)]" />
+              <span className="hidden md:inline">Отладка</span>
+            </button>
+            <button
+              type="button"
+              data-testid="run-button"
+              onClick={onRun}
+              disabled={isBusy}
+              aria-label={runTargetFile ? `Запустить ${runTargetFile}` : 'Запустить'}
+              title={runTargetFile ? `Запустить ${runTargetFile} (⌘↵)` : 'Запустить (⌘↵)'}
+              className="inline-flex h-11 min-w-[44px] items-center gap-1.5 rounded-lg bg-[var(--app-accent)] px-2.5 sm:px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--app-accent-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-accent)] disabled:opacity-65 whitespace-nowrap shrink-0"
+            >
+              {status === 'compiling' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3.5 w-3.5 fill-current" />
+              )}
+              <span>{status === 'compiling' ? 'Сборка...' : 'Запустить'}</span>
+              <span className="hidden lg:inline font-mono text-[11px] font-normal text-white/80">
+                ⌘↵
+              </span>
+            </button>
+          </div>
         )}
       </div>
     </header>

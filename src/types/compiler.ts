@@ -23,7 +23,14 @@ export interface DiagnosticSummary {
   notes: number;
 }
 
-export type ConsoleChunkKind = 'stdout' | 'stderr' | 'stdin' | 'system' | 'error' | 'hexdump';
+export type ConsoleChunkKind =
+  | 'stdout'
+  | 'stderr'
+  | 'stdin'
+  | 'system'
+  | 'error'
+  | 'warning'
+  | 'hexdump';
 
 export interface ConsoleChunk {
   id: string;
@@ -33,6 +40,8 @@ export interface ConsoleChunk {
 }
 
 export type RunStatus = 'idle' | 'compiling' | 'running' | 'completed' | 'compile_error' | 'stopped' | 'error';
+
+export type BottomPanelTab = 'console' | 'tests' | 'debug';
 
 export type LayoutPreference = 'auto' | 'side-by-side' | 'stacked' | 'tabs';
 export type EffectiveLayout = 'side-by-side' | 'stacked' | 'tabs';

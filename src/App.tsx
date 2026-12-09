@@ -7,10 +7,17 @@ import {
   CloudCheck,
   CloudOff,
   Loader2,
+  Search,
   WrapText,
 } from 'lucide-react';
-import { CodeEditor, type CodeEditorHandle } from './components/CodeEditor';
+import {
+  CodeEditor,
+  type CodeEditorHandle,
+  type JumpHighlightSpec,
+  type SearchMatchStats,
+} from './components/CodeEditor';
 import { ConsolePanel, type ConsolePanelHandle } from './components/ConsolePanel';
+import { FindReplaceBar, type FindReplaceBarHandle } from './components/FindReplaceBar';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { SettingsModal } from './components/SettingsModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
@@ -28,6 +35,7 @@ import {
   type ThemeId,
 } from './themes/themes';
 import type {
+  BottomPanelTab,
   CodeTemplate,
   CompilerDiagnostic,
   CompilerStandard,
@@ -44,6 +52,7 @@ import {
   safeWriteStorage,
   type AutosaveState,
 } from './utils/autosave';
+import type { DebugPauseSnapshot } from './utils/debuggerTypes';
 import { summarizeDiagnostics } from './utils/diagnostics';
 import { formatCppCode } from './utils/formatCpp';
 import {
@@ -60,6 +69,15 @@ import {
   resolveWordWrap,
   type WordWrapPreference,
 } from './utils/layout';
+import { analyzeStaticWarnings } from './utils/sanitizer';
+import {
+  createEmptyTestCase,
+  loadTestCasesForFile,
+  runBatchTestCases,
+  saveTestCasesForFile,
+  type TestCaseRunResult,
+  type UserTestCase,
+} from './utils/testRunner';
 import {
   applyVfsDeltaToIdb,
   applyWorkspaceMutationToIdb,
@@ -129,6 +147,7 @@ const STORAGE_KEYS = {
   betterComments: 'cppstudio.betterComments',
   showConsoleCommandBar: 'cppstudio.showConsoleCommandBar',
   autoFitConsoleHeight: 'cppstudio.autoFitConsoleHeight',
+  sanitizerEnabled: 'cppstudio.sanitizerEnabled',
 };
 
 const DEFAULT_INPUT_TXT = '10 20 30\nПривет из виртуальной рабочей области!\n';
@@ -256,6 +275,28 @@ export default function App() {
     () => safeReadStorage(STORAGE_KEYS.autoFitConsoleHeight, 'true') !== 'false'
   );
 
+  const [sanitizerEnabled, setSanitizerEnabled] = useState<boolean>(
+    () => safeReadStorage(STORAGE_KEYS.sanitizerEnabled, 'true') !== 'false'
+  );
+
+  const [bottomPanelTab, setBottomPanelTab] = useState<BottomPanelTab>('console');
+  const [breakpointsByFile, setBreakpointsByFile] = useState<Record<string, number[]>>({});
+  const [isDebugSession, setIsDebugSession] = useState(false);
+  const [debugSnapshot, setDebugSnapshot] = useState<DebugPauseSnapshot | null>(null);
+  const [jumpHighlight, setJumpHighlight] = useState<{
+    file: string;
+    line: number;
+    severity: 'error' | 'warning';
+  } | null>(null);
+
+  // Find & Replace bar state
+  const [findOpen, setFindOpen] = useState(false);
+  const [findShowReplace, setFindShowReplace] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceQuery, setReplaceQuery] = useState('');
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false);
+  const [findStats, setFindStats] = useState<SearchMatchStats>({ current: 0, total: 0 });
+
   const [consoleExpanded, setConsoleExpanded] = useState(false);
   const [collapsedConsoleHeight, setCollapsedConsoleHeight] = useState<number>(
     DEFAULT_CONSOLE_COLLAPSED_HEIGHT
@@ -342,6 +383,7 @@ export default function App() {
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const vfsToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const editorRef = useRef<CodeEditorHandle | null>(null);
+  const findBarRef = useRef<FindReplaceBarHandle | null>(null);
   const consoleRef = useRef<ConsolePanelHandle | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
@@ -352,12 +394,27 @@ export default function App() {
   const collapsedConsoleHeightRef = useRef(collapsedConsoleHeight);
   collapsedConsoleHeightRef.current = collapsedConsoleHeight;
   const autoFitRafRef = useRef<number | null>(null);
+  const sanitizerEnabledRef = useRef(sanitizerEnabled);
+  sanitizerEnabledRef.current = sanitizerEnabled;
+  const debugSnapshotRef = useRef(debugSnapshot);
+  debugSnapshotRef.current = debugSnapshot;
+  const activeBreakpointsRef = useRef<ReadonlySet<number>>(new Set());
+  const testsAbortRef = useRef<AbortController | null>(null);
 
   const primaryEntryFile = language === 'cpp' ? 'main.cpp' : 'main.c';
   const runTargetFile = useMemo(
     () => resolveRunTargetFile(activeFileName, lastRunnableFile, filesMap, primaryEntryFile),
     [activeFileName, lastRunnableFile, filesMap, primaryEntryFile]
   );
+
+  // Batch Test Cases state (persisted per entry-point file in localStorage)
+  const [testCases, setTestCases] = useState<UserTestCase[]>(() =>
+    loadTestCasesForFile(runTargetFile)
+  );
+  const [testResultsById, setTestResultsById] = useState<Record<string, TestCaseRunResult>>({});
+  const [runningTestCaseId, setRunningTestCaseId] = useState<string | null>(null);
+  const [testsRunning, setTestsRunning] = useState(false);
+  const [testsCompileError, setTestsCompileError] = useState<string | null>(null);
   const activeTheme = useMemo(() => getThemeById(themeId), [themeId]);
 
   const effectiveLayout = useMemo(
@@ -403,6 +460,29 @@ export default function App() {
   const handleClearRecentVfsChanges = useCallback(() => {
     setRecentVfsChanges({});
   }, []);
+
+  const activeFileBreakpointsSet = useMemo(
+    () => new Set(breakpointsByFile[activeFileName] ?? []),
+    [breakpointsByFile, activeFileName]
+  );
+
+  const runTargetBreakpointsList = useMemo(
+    () => [...(breakpointsByFile[lastRunFile ?? runTargetFile] ?? [])].sort((a, b) => a - b),
+    [breakpointsByFile, lastRunFile, runTargetFile]
+  );
+
+  activeBreakpointsRef.current = new Set(breakpointsByFile[lastRunFile ?? runTargetFile] ?? []);
+
+  const activeFileJumpHighlight = useMemo<JumpHighlightSpec | null>(() => {
+    if (!jumpHighlight || jumpHighlight.file !== activeFileName) return null;
+    return { line: jumpHighlight.line, severity: jumpHighlight.severity };
+  }, [activeFileName, jumpHighlight]);
+
+  const activeDebugLineForEditor = useMemo<number | null>(() => {
+    if (!debugSnapshot) return null;
+    const debugFile = lastRunFile ?? runTargetFile;
+    return activeFileName === debugFile ? debugSnapshot.line : null;
+  }, [activeFileName, debugSnapshot, lastRunFile, runTargetFile]);
 
   const showVfsStatus = useCallback((message: string) => {
     setVfsStatusMessage(message);
@@ -707,6 +787,24 @@ export default function App() {
     safeWriteStorage(STORAGE_KEYS.autoFitConsoleHeight, String(autoFitConsoleHeight));
   }, [autoFitConsoleHeight]);
 
+  useEffect(() => {
+    safeWriteStorage(STORAGE_KEYS.sanitizerEnabled, String(sanitizerEnabled));
+  }, [sanitizerEnabled]);
+
+  // Reload persisted batch test cases when entry-point file changes
+  useEffect(() => {
+    setTestCases(loadTestCasesForFile(runTargetFile));
+    setTestResultsById({});
+    setTestsCompileError(null);
+  }, [runTargetFile]);
+
+  // Re-apply active Find query when switching files while Find bar is open
+  useEffect(() => {
+    if (!findOpen) return;
+    const stats = editorRef.current?.setSearchQuery(findQuery, findCaseSensitive);
+    if (stats) setFindStats(stats);
+  }, [activeFileName, findOpen, findQuery, findCaseSensitive]);
+
   // Keep expanded or collapsed console height synced when viewport height / mode / toggle changes
   useEffect(() => {
     if (!autoFitConsoleHeight || effectiveLayout !== 'stacked') return;
@@ -817,6 +915,8 @@ export default function App() {
     const active = sessionRef.current;
     sessionRef.current = null;
     setIsWaitingForInput(false);
+    setDebugSnapshot(null);
+    setIsDebugSession(false);
     if (active) {
       active.stop();
     }
@@ -850,8 +950,9 @@ export default function App() {
   }, [getLiveActiveContent, persistFile]);
 
   const handleRun = useCallback(
-    (explicitTarget?: string) => {
+    (explicitTarget?: string, options?: { debug?: boolean }) => {
       stopActiveSession();
+      const debugMode = Boolean(options?.debug);
 
       // Synchronously flush live CodeMirror edits into Virtual Workspace before mounting VFS
       const latestFilesMap = flushActiveEditorBuffer();
@@ -890,6 +991,10 @@ export default function App() {
       setExitCode(null);
       setExitReason(null);
       setRecentVfsChanges({});
+      setJumpHighlight(null);
+      setDebugSnapshot(null);
+      setIsDebugSession(debugMode);
+      setBottomPanelTab(debugMode ? 'debug' : 'console');
 
       if (effectiveLayout === 'tabs') {
         setActiveTab('console');
@@ -901,9 +1006,29 @@ export default function App() {
       setRawCompilerOutput(compiled.rawCompilerOutput);
 
       if (!compiled.ok || !compiled.program) {
+        setIsDebugSession(false);
+        setBottomPanelTab('console');
         setStatus('compile_error');
         expandConsoleToFit();
         return;
+      }
+
+      // Pre-run static sanitizer warnings (non-blocking)
+      if (sanitizerEnabledRef.current) {
+        const staticWarnings = analyzeStaticWarnings(compiled.program, entryName, entryCode);
+        if (staticWarnings.length > 0) {
+          setDiagnostics([...compiled.diagnostics, ...staticWarnings]);
+          for (const w of staticWarnings) {
+            appendChunk('warning', `⚠ ${w.message}\n`);
+          }
+        }
+      }
+
+      const entryBreakpoints = new Set(breakpointsByFile[entryName] ?? []);
+      activeBreakpointsRef.current = entryBreakpoints;
+
+      if (debugMode) {
+        expandConsoleToFit();
       }
 
       setStatus('running');
@@ -1021,6 +1146,10 @@ export default function App() {
     session = new BrowserCppSession(compiled.program, {
       initialFiles: vfsBytesRecord,
       initialFolders: Object.keys(foldersRef.current),
+      sanitizerEnabled: sanitizerEnabledRef.current,
+      debugMode,
+      debugStartPaused: debugMode && entryBreakpoints.size === 0,
+      getBreakpoints: () => activeBreakpointsRef.current,
       onStdout: (data) => {
         if (sessionRef.current !== session) return;
         appendChunk('stdout', data);
@@ -1029,9 +1158,27 @@ export default function App() {
         if (sessionRef.current !== session) return;
         appendChunk('stderr', data);
       },
+      onWarning: (message) => {
+        if (sessionRef.current !== session) return;
+        appendChunk('warning', `${message}\n`);
+      },
+      onDebugPause: (snapshot) => {
+        if (sessionRef.current !== session) return;
+        setDebugSnapshot(snapshot);
+        setBottomPanelTab('debug');
+        expandConsoleToFit();
+        if (effectiveLayoutRef.current === 'tabs') {
+          setActiveTab('console');
+        }
+      },
+      onDebugResume: () => {
+        if (sessionRef.current !== session) return;
+        setDebugSnapshot(null);
+      },
       onWaitingForInput: () => {
         if (sessionRef.current !== session) return;
         setIsWaitingForInput(true);
+        setBottomPanelTab('console');
         expandConsoleToFit();
         setTimeout(() => {
           consoleRef.current?.focusInput();
@@ -1049,6 +1196,8 @@ export default function App() {
         if (sessionRef.current !== session) return;
         sessionRef.current = null;
         setIsWaitingForInput(false);
+        setDebugSnapshot(null);
+        setIsDebugSession(false);
         setRunDurationMs(msg.durationMs);
         setExitCode(msg.code ?? 0);
         if (msg.code === 124 && msg.reason) {
@@ -1071,6 +1220,7 @@ export default function App() {
     sessionRef.current = session;
   }, [
     appendChunk,
+    breakpointsByFile,
     effectiveLayout,
     expandConsoleToFit,
     flushActiveEditorBuffer,
@@ -1079,6 +1229,214 @@ export default function App() {
     stopActiveSession,
     syncEntryLocalStorage,
   ]);
+
+  const handleStartDebug = useCallback(() => {
+    handleRun(undefined, { debug: true });
+  }, [handleRun]);
+
+  const handleDebugContinue = useCallback(() => {
+    sessionRef.current?.debugContinue();
+  }, []);
+
+  const handleDebugStep = useCallback((): boolean => {
+    if (!debugSnapshotRef.current || !sessionRef.current) return false;
+    sessionRef.current.debugStep();
+    return true;
+  }, []);
+
+  const handleToggleBreakpoint = useCallback((line: number) => {
+    const file = activeFileRef.current;
+    setBreakpointsByFile((prev) => {
+      const existing = new Set(prev[file] ?? []);
+      if (existing.has(line)) {
+        existing.delete(line);
+      } else {
+        existing.add(line);
+      }
+      const nextArr = Array.from(existing).sort((a, b) => a - b);
+      if (file === (lastRunnableRef.current || activeFileRef.current)) {
+        activeBreakpointsRef.current = existing;
+      }
+      return { ...prev, [file]: nextArr };
+    });
+  }, []);
+
+  const handleClearBreakpoints = useCallback(() => {
+    const target = lastRunFile ?? runTargetFile;
+    setBreakpointsByFile((prev) => ({
+      ...prev,
+      [target]: [],
+      [activeFileRef.current]: [],
+    }));
+    activeBreakpointsRef.current = new Set();
+  }, [lastRunFile, runTargetFile]);
+
+  // Find & Replace Bar handlers
+  const handleOpenFind = useCallback(
+    (showReplace: boolean, seedText?: string) => {
+      setFindOpen(true);
+      setFindShowReplace(showReplace);
+      const nextSeed = seedText ?? editorRef.current?.getSelectedText() ?? '';
+      if (nextSeed) {
+        setFindQuery(nextSeed);
+        const stats = editorRef.current?.setSearchQuery(nextSeed, findCaseSensitive);
+        if (stats) setFindStats(stats);
+      } else if (findQuery) {
+        const stats = editorRef.current?.setSearchQuery(findQuery, findCaseSensitive);
+        if (stats) setFindStats(stats);
+      }
+      setTimeout(() => {
+        if (showReplace && !nextSeed && findQuery) {
+          findBarRef.current?.focusReplace();
+        } else {
+          findBarRef.current?.focusQuery();
+        }
+      }, 0);
+    },
+    [findCaseSensitive, findQuery]
+  );
+
+  const handleCloseFind = useCallback(() => {
+    setFindOpen(false);
+    editorRef.current?.setSearchQuery('', findCaseSensitive);
+    setFindStats({ current: 0, total: 0 });
+    setTimeout(() => {
+      editorRef.current?.focus();
+    }, 0);
+  }, [findCaseSensitive]);
+
+  const handleFindQueryChange = useCallback(
+    (nextQuery: string) => {
+      setFindQuery(nextQuery);
+      const stats = editorRef.current?.setSearchQuery(nextQuery, findCaseSensitive);
+      if (stats) setFindStats(stats);
+    },
+    [findCaseSensitive]
+  );
+
+  const handleToggleFindCase = useCallback(() => {
+    setFindCaseSensitive((prev) => {
+      const next = !prev;
+      const stats = editorRef.current?.setSearchQuery(findQuery, next);
+      if (stats) setFindStats(stats);
+      return next;
+    });
+  }, [findQuery]);
+
+  const handleFindNext = useCallback(() => {
+    const stats = editorRef.current?.findNext();
+    if (stats) setFindStats(stats);
+  }, []);
+
+  const handleFindPrev = useCallback(() => {
+    const stats = editorRef.current?.findPrev();
+    if (stats) setFindStats(stats);
+  }, []);
+
+  const handleReplaceCurrent = useCallback(() => {
+    const stats = editorRef.current?.replaceCurrent(replaceQuery);
+    if (stats) setFindStats(stats);
+  }, [replaceQuery]);
+
+  const handleReplaceAll = useCallback(() => {
+    const stats = editorRef.current?.replaceAll(replaceQuery);
+    if (stats) setFindStats(stats);
+  }, [replaceQuery]);
+
+  // Batch Test Cases handlers
+  const handleAddTestCase = useCallback(() => {
+    setTestCases((prev) => {
+      const next = [...prev, createEmptyTestCase(prev.length)];
+      saveTestCasesForFile(runTargetFile, next);
+      return next;
+    });
+  }, [runTargetFile]);
+
+  const handleUpdateTestCase = useCallback(
+    (id: string, patch: Partial<Pick<UserTestCase, 'name' | 'stdin' | 'expectedOutput'>>) => {
+      setTestCases((prev) => {
+        const next = prev.map((tc) => (tc.id === id ? { ...tc, ...patch } : tc));
+        saveTestCasesForFile(runTargetFile, next);
+        return next;
+      });
+    },
+    [runTargetFile]
+  );
+
+  const handleDeleteTestCase = useCallback(
+    (id: string) => {
+      setTestCases((prev) => {
+        const next = prev.filter((tc) => tc.id !== id);
+        saveTestCasesForFile(runTargetFile, next);
+        return next;
+      });
+      setTestResultsById((prev) => {
+        if (!(id in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[id];
+        return copy;
+      });
+    },
+    [runTargetFile]
+  );
+
+  const handleStopTests = useCallback(() => {
+    if (testsAbortRef.current) {
+      testsAbortRef.current.abort();
+      testsAbortRef.current = null;
+    }
+    setRunningTestCaseId(null);
+    setTestsRunning(false);
+  }, []);
+
+  const handleRunAllTests = useCallback(() => {
+    if (testsRunning || testCases.length === 0) return;
+    const latestFilesMap = flushActiveEditorBuffer();
+    const targetFile = runTargetFile;
+    const entryCode = latestFilesMap[targetFile]?.content ?? '';
+    const runLang = detectLanguageFromFileName(targetFile) ?? language;
+
+    const controller = new AbortController();
+    testsAbortRef.current = controller;
+    setTestsRunning(true);
+    setTestsCompileError(null);
+    setTestResultsById({});
+    setRunningTestCaseId(null);
+    setBottomPanelTab('tests');
+    expandConsoleToFit();
+
+    void runBatchTestCases({
+      code: entryCode,
+      language: runLang,
+      entryFile: targetFile,
+      virtualFiles: Object.values(latestFilesMap),
+      initialFolders: Object.keys(foldersRef.current),
+      testCases,
+      sanitizerEnabled: sanitizerEnabledRef.current,
+      signal: controller.signal,
+      onCaseStart: (caseId) => {
+        if (testsAbortRef.current !== controller) return;
+        setRunningTestCaseId(caseId);
+      },
+      onCaseComplete: (result) => {
+        if (testsAbortRef.current !== controller) return;
+        setTestResultsById((prev) => ({ ...prev, [result.caseId]: result }));
+      },
+    })
+      .then((summary) => {
+        if (testsAbortRef.current !== controller) return;
+        if (summary.compileError) {
+          setTestsCompileError(summary.compileError);
+        }
+      })
+      .finally(() => {
+        if (testsAbortRef.current === controller) {
+          testsAbortRef.current = null;
+          setRunningTestCaseId(null);
+          setTestsRunning(false);
+        }
+      });
+  }, [expandConsoleToFit, flushActiveEditorBuffer, language, runTargetFile, testCases, testsRunning]);
 
   const handleFormatCode = useCallback(() => {
     const active = activeFileRef.current;
@@ -1909,13 +2267,15 @@ export default function App() {
   );
 
   const handleJumpToDiagnostic = useCallback(
-    (line: number, column?: number | null) => {
+    (line: number, column?: number | null, severity: 'error' | 'warning' = 'error') => {
       const diagFile =
         diagnostics.find((d) => d.line === line)?.file ?? lastRunFile ?? runTargetFile;
-      if (diagFile && filesRef.current[diagFile] && activeFileRef.current !== diagFile) {
+      const targetFile = diagFile && filesRef.current[diagFile] ? diagFile : activeFileRef.current;
+      setJumpHighlight({ file: targetFile, line, severity });
+      if (targetFile && activeFileRef.current !== targetFile) {
         flushActiveEditorBuffer();
-        activeFileRef.current = diagFile;
-        setActiveFileName(diagFile);
+        activeFileRef.current = targetFile;
+        setActiveFileName(targetFile);
         if (effectiveLayout === 'tabs') {
           setActiveTab('editor');
         }
@@ -1991,6 +2351,12 @@ export default function App() {
   // Global Magic Keyboard shortcuts (Cmd on iPadOS/macOS, Ctrl on Windows/Linux)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'F10' && debugSnapshotRef.current) {
+        e.preventDefault();
+        handleDebugStep();
+        return;
+      }
+
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
 
@@ -2003,6 +2369,16 @@ export default function App() {
       if (e.shiftKey && key === 'f') {
         e.preventDefault();
         handleFormatCode();
+        return;
+      }
+      if (!e.shiftKey && key === 'f') {
+        e.preventDefault();
+        handleOpenFind(false);
+        return;
+      }
+      if (!e.shiftKey && key === 'h') {
+        e.preventDefault();
+        handleOpenFind(true);
         return;
       }
       if (e.key === '\\') {
@@ -2060,8 +2436,10 @@ export default function App() {
     handleChangeFontSize,
     handleClearConsole,
     handleCycleLayoutAllThree,
+    handleDebugStep,
     handleDownloadActiveFile,
     handleFormatCode,
+    handleOpenFind,
     handleRun,
     handleStop,
     status,
@@ -2071,6 +2449,7 @@ export default function App() {
   useEffect(() => {
     return () => {
       stopActiveSession();
+      if (testsAbortRef.current) testsAbortRef.current.abort();
       if (formatTimerRef.current) clearTimeout(formatTimerRef.current);
       if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
       if (vfsToastTimerRef.current) clearTimeout(vfsToastTimerRef.current);
@@ -2193,6 +2572,7 @@ export default function App() {
         onChangeStandard={(std) => setStandards((prev) => ({ ...prev, [language]: std }))}
         onSelectTemplate={handleSelectTemplate}
         onRun={() => void handleRun()}
+        onStartDebug={handleStartDebug}
         onStop={() => void handleStop()}
         onFormat={handleFormatCode}
         onSelectTheme={(nextTheme) => setThemeId(nextTheme)}
@@ -2378,6 +2758,29 @@ export default function App() {
 
                 <button
                   type="button"
+                  data-testid="editor-find-button"
+                  aria-label="Поиск и замена"
+                  aria-pressed={findOpen}
+                  title="Поиск и замена (⌘F / ⌘H)"
+                  onClick={() => {
+                    if (findOpen) {
+                      handleCloseFind();
+                    } else {
+                      handleOpenFind(false);
+                    }
+                  }}
+                  className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                    findOpen
+                      ? 'bg-[var(--app-accent-soft)] text-[var(--app-accent)]'
+                      : 'text-[var(--app-text-secondary)] hover:bg-[var(--app-hover)] hover:text-[var(--app-text)]'
+                  }`}
+                >
+                  <Search className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden @[560px]:inline">Поиск</span>
+                </button>
+
+                <button
+                  type="button"
                   aria-pressed={effectiveWordWrap}
                   onClick={handleToggleWordWrap}
                   title={
@@ -2385,14 +2788,14 @@ export default function App() {
                       ? 'Перенос строк включён (нажмите, чтобы выключить)'
                       : 'Перенос строк выключен (включается автоматически при узком экране)'
                   }
-                  className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors whitespace-nowrap ${
                     effectiveWordWrap
                       ? 'bg-[var(--app-accent-soft)] text-[var(--app-text)]'
                       : 'text-[var(--app-text-secondary)] hover:bg-[var(--app-hover)] hover:text-[var(--app-text)]'
                   }`}
                 >
                   <WrapText className="h-3.5 w-3.5" />
-                  <span className="hidden @[460px]:inline">Перенос</span>
+                  <span className="hidden @[480px]:inline">Перенос</span>
                 </button>
 
                 {currentSyntaxMode === 'cpp' && (
@@ -2401,21 +2804,45 @@ export default function App() {
                     onClick={handleFormatCode}
                     aria-label="Форматировать код"
                     title="Форматировать код (⌘⇧F)"
-                    className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-[var(--app-text-secondary)] transition-colors hover:bg-[var(--app-hover)] hover:text-[var(--app-text)] whitespace-nowrap"
+                    className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-[var(--app-text-secondary)] transition-colors hover:bg-[var(--app-hover)] hover:text-[var(--app-text)] whitespace-nowrap"
                   >
                     {formattedFeedback ? (
                       <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                     ) : (
                       <AlignLeft className="h-3.5 w-3.5" />
                     )}
-                    <span className="hidden @[310px]:inline">{formattedFeedback ? 'Готово' : 'Формат'}</span>
-                    <span className="hidden @[620px]:inline font-mono text-[10px] text-[var(--app-text-muted)]">
+                    <span className="hidden @[360px]:inline">
+                      {formattedFeedback ? 'Готово' : 'Формат'}
+                    </span>
+                    <span className="hidden @[660px]:inline font-mono text-[10px] text-[var(--app-text-muted)]">
                       ⌘⇧F
                     </span>
                   </button>
                 )}
               </div>
             </div>
+
+            {findOpen && (
+              <FindReplaceBar
+                ref={findBarRef}
+                query={findQuery}
+                replaceValue={replaceQuery}
+                showReplace={findShowReplace}
+                caseSensitive={findCaseSensitive}
+                currentMatch={findStats.current}
+                totalMatches={findStats.total}
+                readOnly={Boolean(currentFile?.isBinary)}
+                onQueryChange={handleFindQueryChange}
+                onReplaceChange={setReplaceQuery}
+                onToggleReplace={() => setFindShowReplace((v) => !v)}
+                onToggleCaseSensitive={handleToggleFindCase}
+                onFindNext={handleFindNext}
+                onFindPrev={handleFindPrev}
+                onReplaceCurrent={handleReplaceCurrent}
+                onReplaceAll={handleReplaceAll}
+                onClose={handleCloseFind}
+              />
+            )}
 
             <div className="min-h-0 min-w-0 w-full flex-1 overflow-hidden">
               <CodeEditor
@@ -2440,10 +2867,22 @@ export default function App() {
                 syntaxMode={currentSyntaxMode}
                 readOnly={Boolean(currentFile?.isBinary)}
                 diagnostics={visibleEditorDiagnostics}
+                breakpoints={activeFileBreakpointsSet}
+                onToggleBreakpoint={handleToggleBreakpoint}
+                activeDebugLine={activeDebugLineForEditor}
+                jumpHighlight={activeFileJumpHighlight}
+                onClearJumpHighlight={() => setJumpHighlight(null)}
+                onOpenFind={handleOpenFind}
+                onSearchMatchStats={setFindStats}
+                onDebugStep={handleDebugStep}
                 onRun={() => void handleRun()}
                 onFormat={handleFormatCode}
                 onWidthChange={setEditorWidth}
-                onFocus={collapseConsoleToRest}
+                onFocus={() => {
+                  if (!debugSnapshotRef.current) {
+                    collapseConsoleToRest();
+                  }
+                }}
               />
             </div>
           </section>
@@ -2526,6 +2965,8 @@ export default function App() {
           >
             <ConsolePanel
               ref={consoleRef}
+              activeTab={bottomPanelTab}
+              onSelectTab={setBottomPanelTab}
               runId={runId}
               status={status}
               chunks={chunks}
@@ -2537,6 +2978,7 @@ export default function App() {
               exitReason={exitReason}
               fontSize={fontSize}
               files={sortedFiles}
+              entryFile={runTargetFile}
               lastRunFile={lastRunFile}
               isWaitingForInput={isWaitingForInput}
               showConsoleCommandBar={showConsoleCommandBar}
@@ -2552,6 +2994,23 @@ export default function App() {
               onJumpToDiagnostic={handleJumpToDiagnostic}
               onHexDumpFile={handleHexDumpFile}
               onRunConsoleCommand={handleRunConsoleCommand}
+              testCases={testCases}
+              testResultsById={testResultsById}
+              runningTestCaseId={runningTestCaseId}
+              testsRunning={testsRunning}
+              testsCompileError={testsCompileError}
+              onAddTestCase={handleAddTestCase}
+              onUpdateTestCase={handleUpdateTestCase}
+              onDeleteTestCase={handleDeleteTestCase}
+              onRunAllTests={handleRunAllTests}
+              onStopTests={handleStopTests}
+              isDebugSession={isDebugSession}
+              debugSnapshot={debugSnapshot}
+              breakpoints={runTargetBreakpointsList}
+              onStartDebug={handleStartDebug}
+              onDebugContinue={handleDebugContinue}
+              onDebugStep={() => void handleDebugStep()}
+              onClearBreakpoints={handleClearBreakpoints}
             />
           </div>
         </main>
@@ -2577,6 +3036,8 @@ export default function App() {
         onChangeShowConsoleCommandBar={setShowConsoleCommandBar}
         autoFitConsoleHeight={autoFitConsoleHeight}
         onChangeAutoFitConsoleHeight={setAutoFitConsoleHeight}
+        sanitizerEnabled={sanitizerEnabled}
+        onChangeSanitizerEnabled={setSanitizerEnabled}
         fileCount={sortedFiles.length}
         folderCount={folderList.length}
         onExportWorkspaceBackup={handleExportWorkspaceBackup}

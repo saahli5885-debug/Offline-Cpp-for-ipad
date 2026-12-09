@@ -1,4 +1,5 @@
 import type { CompilerDiagnostic, Language } from '../types/compiler';
+import type { DebugPauseSnapshot, DebugResumeAction } from '../utils/debuggerTypes';
 import type { VfsRuntimeChangeEvent } from '../vfs/types';
 import { CompileError, tokenizeCpp } from './lexer';
 import { parseCpp, type ProgramNode } from './parser';
@@ -21,6 +22,7 @@ export interface BrowserCompileResult {
 export interface BrowserSessionCallbacks {
   onStdout: (text: string) => void;
   onStderr: (text: string) => void;
+  onWarning?: (text: string) => void;
   onWaitingForInput?: () => void;
   initialFiles?: Record<string, string | Uint8Array> | Map<string, string | Uint8Array>;
   initialFolders?: Iterable<string>;
@@ -29,6 +31,12 @@ export interface BrowserSessionCallbacks {
   maxSteps?: number;
   maxCallDepth?: number;
   yieldEverySteps?: number;
+  sanitizerEnabled?: boolean;
+  debugMode?: boolean;
+  debugStartPaused?: boolean;
+  getBreakpoints?: () => ReadonlySet<number>;
+  onDebugPause?: (snapshot: DebugPauseSnapshot) => void;
+  onDebugResume?: () => void;
   onExit: (result: { code: number | null; durationMs: number; reason?: string }) => void;
 }
 
@@ -128,17 +136,40 @@ export class BrowserCppSession {
   private readonly stdin: InteractiveStdin;
   private readonly controller = new AbortController();
   private finished = false;
+  private pendingDebugResolve: ((action: DebugResumeAction) => void) | null = null;
+  private pendingDebugReject: ((err: Error) => void) | null = null;
+  private readonly onDebugResume?: () => void;
 
   constructor(program: ProgramNode, callbacks: BrowserSessionCallbacks) {
     const startedAt = performance.now();
+    this.onDebugResume = callbacks.onDebugResume;
     this.stdin = new InteractiveStdin({
       interactive: true,
       onBeforeWait: callbacks.onWaitingForInput,
     });
 
+    const debugHooks = callbacks.debugMode
+      ? {
+          enabled: true,
+          startPaused: Boolean(callbacks.debugStartPaused),
+          getBreakpoints: callbacks.getBreakpoints ?? (() => new Set<number>()),
+          onPause: (snapshot: DebugPauseSnapshot): Promise<DebugResumeAction> => {
+            if (this.finished || this.controller.signal.aborted) {
+              return Promise.reject(new RuntimeAbortError('Остановлено пользователем'));
+            }
+            return new Promise<DebugResumeAction>((resolve, reject) => {
+              this.pendingDebugResolve = resolve;
+              this.pendingDebugReject = reject;
+              callbacks.onDebugPause?.(snapshot);
+            });
+          },
+        }
+      : undefined;
+
     void runProgram(program, {
       onStdout: callbacks.onStdout,
       onStderr: callbacks.onStderr,
+      onWarning: callbacks.onWarning,
       stdin: this.stdin,
       signal: this.controller.signal,
       initialFiles: callbacks.initialFiles,
@@ -148,8 +179,11 @@ export class BrowserCppSession {
       maxSteps: callbacks.maxSteps,
       maxCallDepth: callbacks.maxCallDepth,
       yieldEverySteps: callbacks.yieldEverySteps,
+      sanitizerEnabled: callbacks.sanitizerEnabled ?? true,
+      debug: debugHooks,
     })
       .then((exitCode) => {
+        this.clearPendingDebug();
         if (this.finished) return;
         this.finished = true;
         callbacks.onExit({
@@ -158,6 +192,7 @@ export class BrowserCppSession {
         });
       })
       .catch((err) => {
+        this.clearPendingDebug();
         if (this.finished) return;
         this.finished = true;
         const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
@@ -187,6 +222,27 @@ export class BrowserCppSession {
       });
   }
 
+  private clearPendingDebug(): void {
+    this.pendingDebugResolve = null;
+    this.pendingDebugReject = null;
+  }
+
+  debugContinue(): void {
+    if (this.finished || !this.pendingDebugResolve) return;
+    const resolve = this.pendingDebugResolve;
+    this.clearPendingDebug();
+    this.onDebugResume?.();
+    resolve('continue');
+  }
+
+  debugStep(): void {
+    if (this.finished || !this.pendingDebugResolve) return;
+    const resolve = this.pendingDebugResolve;
+    this.clearPendingDebug();
+    this.onDebugResume?.();
+    resolve('step');
+  }
+
   writeStdin(text: string): void {
     if (!this.finished) {
       this.stdin.push(text);
@@ -203,6 +259,12 @@ export class BrowserCppSession {
     if (!this.finished) {
       this.controller.abort();
       this.stdin.close();
+      if (this.pendingDebugReject) {
+        const reject = this.pendingDebugReject;
+        this.clearPendingDebug();
+        this.onDebugResume?.();
+        reject(new RuntimeAbortError('Остановлено пользователем'));
+      }
     }
   }
 }

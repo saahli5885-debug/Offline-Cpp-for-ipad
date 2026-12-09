@@ -54,6 +54,18 @@ import {
   writeCFileBytes,
   type CFileHandle,
 } from './cFileTable';
+import {
+  formatNullDerefError,
+  formatOutOfBoundsError,
+  formatUseAfterFreeError,
+  MemorySanitizerTracker,
+} from '../utils/sanitizer';
+import type {
+  DebugCallFrame,
+  DebugPauseSnapshot,
+  DebugResumeAction,
+  DebugWatchItem,
+} from '../utils/debuggerTypes';
 
 export {
   StackOverflowError,
@@ -238,6 +250,7 @@ interface MemoryBlock {
   elemSize: number;
   baseAddr: number;
   freed: boolean;
+  name?: string;
 }
 
 interface LValue {
@@ -388,9 +401,17 @@ interface Scope {
   ownedInOrder: Cell[];
 }
 
+export interface RunDebugHooks {
+  enabled: boolean;
+  startPaused?: boolean;
+  getBreakpoints: () => ReadonlySet<number>;
+  onPause: (snapshot: DebugPauseSnapshot) => Promise<DebugResumeAction>;
+}
+
 export interface RunCallbacks {
   onStdout: (text: string) => void;
   onStderr: (text: string) => void;
+  onWarning?: (text: string) => void;
   stdin: CharStreamBuffer;
   signal: AbortSignal;
   initialFiles?: Record<string, string | Uint8Array> | Map<string, string | Uint8Array>;
@@ -400,6 +421,8 @@ export interface RunCallbacks {
   maxSteps?: number;
   maxCallDepth?: number;
   yieldEverySteps?: number;
+  sanitizerEnabled?: boolean;
+  debug?: RunDebugHooks;
 }
 
 const IOS_APP = 1;
@@ -418,13 +441,16 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
   const {
     onStdout,
     onStderr,
+    onWarning,
     stdin,
     signal,
     initialFiles,
     initialFolders,
     onVfsChange,
     onVfsFinalSync,
+    debug,
   } = callbacks;
+  const sanitizerEnabled = callbacks.sanitizerEnabled ?? true;
   const maxSteps =
     typeof callbacks.maxSteps === 'number' && Number.isFinite(callbacks.maxSteps) && callbacks.maxSteps > 0
       ? Math.trunc(callbacks.maxSteps)
@@ -452,6 +478,10 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
   const lastNotifiedFs = new Map<string, Uint8Array>();
   const cFileHandles = new Map<number, CFileHandle>();
   const staticVars = new Map<string, Cell>();
+  const sanitizerTracker = new MemorySanitizerTracker();
+  const callStackFrames: DebugCallFrame[] = [];
+  let currentExecLine = 1;
+  let debugStepping = Boolean(debug?.enabled && debug.startPaused);
 
   const registerParentDirs = (filePath: string): void => {
     for (const dir of getParentFolderPaths(filePath)) {
@@ -605,25 +635,28 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
     }
   };
 
-  const allocBlock = (cells: Cell[], elemSize: number): PointerVal => {
+  const allocBlock = (cells: Cell[], elemSize: number, name?: string): PointerVal => {
     const id = nextBlockId++;
     const alignedSize = Math.max(16, Math.ceil((cells.length * elemSize) / 16) * 16);
     const baseAddr = nextBaseAddr;
     nextBaseAddr += alignedSize + 16;
-    blocks.set(id, { id, cells, elemSize, baseAddr, freed: false });
+    blocks.set(id, { id, cells, elemSize, baseAddr, freed: false, name });
     return { __kind: 'ptr', blockId: id, offset: 0, elemSize, baseAddr };
   };
 
-  const derefPtr = (ptr: PointerVal): Cell => {
+  const derefPtr = (ptr: PointerVal, line?: number, nameHint?: string): Cell => {
+    const errLine = line && line > 0 ? line : currentExecLine;
     if (ptr.blockId === 0) {
-      throw new Error('Ошибка выполнения: разыменование нулевого указателя (nullptr)');
+      throw new Error(formatNullDerefError(errLine));
     }
     const blk = blocks.get(ptr.blockId);
     if (!blk || blk.freed) {
-      throw new Error('Ошибка выполнения: обращение к освобождённой памяти');
+      throw new Error(formatUseAfterFreeError(errLine));
     }
     if (ptr.offset < 0 || ptr.offset >= blk.cells.length) {
-      throw new Error(`Ошибка выполнения: выход за пределы массива (индекс ${ptr.offset})`);
+      throw new Error(
+        formatOutOfBoundsError(errLine, nameHint ?? blk.name, ptr.offset, blk.cells.length)
+      );
     }
     return blk.cells[ptr.offset];
   };
@@ -1626,13 +1659,19 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
         throw new Error(`Строка ${expr.line}: попытка разыменовать не-указатель`);
       }
       return {
-        cell: derefPtr(ptrVal),
+        cell: derefPtr(ptrVal, expr.line),
         getPtr: () => ptrVal,
       };
     }
 
     if (expr.kind === 'index') {
       const target = await evalExpr(expr.target, scope);
+      const targetName =
+        expr.target.kind === 'ident'
+          ? expr.target.name
+          : expr.target.kind === 'index' && expr.target.target.kind === 'ident'
+            ? expr.target.target.name
+            : undefined;
       if (isMap(target)) {
         const rawKey = await evalExpr(expr.index, scope);
         const keyVal = coerceToType(rawKey, target.keyType);
@@ -1655,14 +1694,14 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
       if (isPtr(target)) {
         const elemPtr: PointerVal = { ...target, offset: target.offset + idx };
         return {
-          cell: derefPtr(elemPtr),
+          cell: derefPtr(elemPtr, expr.line, targetName),
           getPtr: () => elemPtr,
         };
       }
       if (isVec(target)) {
         if (idx < 0 || idx >= target.cells.length) {
           throw new Error(
-            `Строка ${expr.line}: индекс vector (${idx}) вне диапазона (размер ${target.cells.length})`
+            formatOutOfBoundsError(expr.line, targetName, idx, target.cells.length)
           );
         }
         const cell = target.cells[idx];
@@ -1715,7 +1754,7 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
           }
         }
         if (!isPtr(base)) throw new Error(`Строка ${expr.line}: оператор '->' требует указатель`);
-        base = derefPtr(base).value;
+        base = derefPtr(base, expr.line).value;
       }
       if (isPair(base)) {
         if (expr.prop === 'first') {
@@ -2050,8 +2089,52 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
       return structVal;
     };
 
-    // Fixed-size array declaration: `int a[5]`, `char buf[64]`, or `Record items[3]`
+    // Fixed-size array declaration: `int a[5]`, `int m[3][4]`, `char buf[64]`, or `Record items[3]`
     if (item.arraySizes && item.arraySizes.length > 0) {
+      // 2D fixed-size array: `int m[rows][cols]`
+      if (item.arraySizes.length >= 2) {
+        let rows = Math.trunc(toNumber(await evalExpr(item.arraySizes[0], scope)));
+        let cols = Math.trunc(toNumber(await evalExpr(item.arraySizes[1], scope)));
+        const elemType: TypeSpec = { ...item.type };
+        const elemBytes = computeTypeByteSize(elemType, structs, enumConsts);
+        const rowInitExprs = item.init?.kind === 'init_list' ? item.init.elements : [];
+        if (rows < 0) rows = Math.max(1, rowInitExprs.length);
+        if (cols < 0) {
+          const firstRow = rowInitExprs[0];
+          cols = firstRow && firstRow.kind === 'init_list' ? Math.max(1, firstRow.elements.length) : 1;
+        }
+        const rowPtrType: TypeSpec = { ...elemType, pointerDepth: elemType.pointerDepth + 1 };
+        const rowCells: Cell[] = [];
+        for (let r = 0; r < rows; r += 1) {
+          const rowExpr = rowInitExprs[r];
+          const colInits = rowExpr && rowExpr.kind === 'init_list' ? rowExpr.elements : [];
+          const colCells: Cell[] = [];
+          for (let c = 0; c < cols; c += 1) {
+            const val =
+              c < colInits.length
+                ? coerceToType(await evalExpr(colInits[c], scope), elemType)
+                : defaultValueForType(elemType);
+            colCells.push({ type: elemType, value: val });
+          }
+          const rowPtr = allocBlock(colCells, elemBytes, `${item.name}[${r}]`);
+          rowCells.push({
+            type: rowPtrType,
+            value: rowPtr,
+            arrayLength: cols,
+            arrayElemType: elemType,
+          });
+        }
+        const outerPtr = allocBlock(rowCells, 8, item.name);
+        const arr2DType: TypeSpec = { ...elemType, pointerDepth: elemType.pointerDepth + 2 };
+        scope.vars.set(item.name, {
+          type: arr2DType,
+          value: outerPtr,
+          arrayLength: rows,
+          arrayElemType: rowPtrType,
+        });
+        return;
+      }
+
       let length = Math.trunc(toNumber(await evalExpr(item.arraySizes[0], scope)));
       const elemType: TypeSpec = { ...item.type };
       const initVals: RuntimeVal[] = [];
@@ -2075,7 +2158,7 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
         value: idx < initVals.length ? initVals[idx] : defaultValueForType(elemType),
       }));
       const elemBytes = computeTypeByteSize(elemType, structs, enumConsts);
-      const ptr = allocBlock(cells, elemBytes);
+      const ptr = allocBlock(cells, elemBytes, item.name);
       const arrType: TypeSpec = { ...elemType, pointerDepth: elemType.pointerDepth + 1 };
       const cell: Cell = {
         type: arrType,
@@ -2242,7 +2325,8 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
   const callBuiltinFunction = async (
     name: string,
     args: Expr[],
-    scope: Scope
+    scope: Scope,
+    callLine = currentExecLine
   ): Promise<{ handled: true; value: RuntimeVal } | { handled: false }> => {
     // C stdio (<cstdio>)
     if (name === 'printf') {
@@ -2671,14 +2755,29 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
         type: defaultType('char'),
         value: makeChar('\0'),
       }));
-      return { handled: true, value: allocBlock(byteCells, 1) };
+      const ptr = allocBlock(byteCells, 1);
+      if (sanitizerEnabled) {
+        sanitizerTracker.recordAlloc(ptr.blockId, callLine, bytes, name === 'calloc' ? 'calloc' : 'malloc');
+      }
+      return { handled: true, value: ptr };
     }
 
     if (name === 'free') {
       const ptr = await evalExpr(args[0], scope);
       if (isPtr(ptr) && ptr.blockId !== 0) {
+        if (sanitizerEnabled) {
+          const freeCheck = sanitizerTracker.recordFree(ptr.blockId, callLine);
+          if (!freeCheck.ok) {
+            throw new Error(freeCheck.error);
+          }
+        }
         const blk = blocks.get(ptr.blockId);
-        if (blk) blk.freed = true;
+        if (blk) {
+          if (sanitizerEnabled && blk.freed) {
+            throw new Error(`Строка ${callLine}: повторное освобождение памяти (double free)`);
+          }
+          blk.freed = true;
+        }
       }
       return { handled: true, value: undefined };
     }
@@ -2977,6 +3076,7 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
     }
 
     const fnScope = createScope(globalScope, thisObj);
+    callStackFrames.push({ functionName: decl.name, line: decl.line });
 
     try {
       if (thisObj) {
@@ -3027,6 +3127,7 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
 
       return decl.name === 'main' ? 0 : undefined;
     } finally {
+      callStackFrames.pop();
       await destroyScope(fnScope);
       callDepth -= 1;
     }
@@ -3227,17 +3328,36 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
             type: expr.allocType,
             value: defaultValueForType(expr.allocType),
           }));
-          return allocBlock(cells, elemSize);
+          const ptr = allocBlock(cells, elemSize);
+          if (sanitizerEnabled) {
+            sanitizerTracker.recordAlloc(ptr.blockId, expr.line, count * elemSize, 'new');
+          }
+          return ptr;
         }
         const initial = await constructValueFromArgs(expr.allocType, expr.args ?? [], scope);
-        return allocBlock([{ type: expr.allocType, value: initial }], elemSize);
+        const ptr = allocBlock([{ type: expr.allocType, value: initial }], elemSize);
+        if (sanitizerEnabled) {
+          sanitizerTracker.recordAlloc(ptr.blockId, expr.line, elemSize, 'new');
+        }
+        return ptr;
       }
 
       case 'delete': {
         const ptr = await evalExpr(expr.target, scope);
         if (isPtr(ptr) && ptr.blockId !== 0) {
+          if (sanitizerEnabled) {
+            const freeCheck = sanitizerTracker.recordFree(ptr.blockId, expr.line);
+            if (!freeCheck.ok) {
+              throw new Error(freeCheck.error);
+            }
+          }
           const blk = blocks.get(ptr.blockId);
-          if (blk) blk.freed = true;
+          if (blk) {
+            if (sanitizerEnabled && blk.freed) {
+              throw new Error(`Строка ${expr.line}: повторное освобождение памяти (double free)`);
+            }
+            blk.freed = true;
+          }
         }
         return undefined;
       }
@@ -3364,7 +3484,7 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
             if (expr.prop === 'second') return entry.cell.value;
           }
           if (!isPtr(base)) throw new Error(`Строка ${expr.line}: оператор '->' требует указатель`);
-          base = derefPtr(base).value;
+          base = derefPtr(base, expr.line).value;
         }
         if (isPair(base)) {
           if (expr.prop === 'first') return base.first.value;
@@ -3382,7 +3502,7 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
         if (expr.callee.kind === 'member') {
           let target = await evalExpr(expr.callee.target, scope);
           if (expr.callee.isArrow && isPtr(target)) {
-            target = derefPtr(target).value;
+            target = derefPtr(target, expr.line).value;
           }
           const method = expr.callee.prop;
 
@@ -3892,7 +4012,7 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
             }
           }
 
-          const builtin = await callBuiltinFunction(fnName, expr.args, scope);
+          const builtin = await callBuiltinFunction(fnName, expr.args, scope, expr.line);
           if (builtin.handled) return builtin.value;
 
           const overloads = functions.get(fnName);
@@ -4183,8 +4303,284 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
     }
   };
 
-  const execStmt = async (stmt: Stmt, scope: Scope): Promise<void> => {
+  const BUILTIN_DEBUG_IGNORE = new Set([
+    'cin', 'cout', 'cerr', 'clog', 'endl', 'ws', 'flush', 'fixed', 'scientific',
+    'left', 'right', 'boolalpha', 'noboolalpha', 'hex', 'dec', 'oct', 'showpoint',
+    'noshowpoint', 'stdin', 'stdout', 'stderr', 'SEEK_SET', 'SEEK_CUR', 'SEEK_END',
+    'EOF', 'NULL', 'nullptr', 'true', 'false', 'INT_MAX', 'INT_MIN', 'LLONG_MAX',
+    'LLONG_MIN', 'M_PI', 'M_E', 'npos', 'this',
+  ]);
+
+  const formatDebugType = (t: TypeSpec, arrLen?: number): string => {
+    const base = t.templateArgs && t.templateArgs.length > 0
+      ? `${t.base}<${t.templateArgs.map((a) => formatDebugType(a)).join(', ')}>`
+      : t.base;
+    if (arrLen !== undefined && t.pointerDepth === 1) {
+      return `${base}[${arrLen}]`;
+    }
+    return `${base}${'*'.repeat(t.pointerDepth)}`;
+  };
+
+  const formatDebugScalar = (val: RuntimeVal): string => {
+    if (val === undefined) return 'void';
+    if (val === null) return 'nullptr';
+    if (typeof val === 'boolean') return val ? 'true' : 'false';
+    if (typeof val === 'number') {
+      if (Number.isInteger(val)) return String(val);
+      return Number(val.toFixed(6)).toString();
+    }
+    if (typeof val === 'string') {
+      return `"${val.length > 48 ? `${val.slice(0, 45)}...` : val}"`;
+    }
+    if (isChar(val)) {
+      const display =
+        val.code === 0 ? '\\0' : val.ch === '\n' ? '\\n' : val.ch === '\t' ? '\\t' : val.ch;
+      return `'${display}' (${val.code})`;
+    }
+    if (isPtr(val)) {
+      if (val.blockId === 0) return 'nullptr';
+      const blk = blocks.get(val.blockId);
+      if (!blk || blk.freed) return `0x${(val.baseAddr + val.offset * val.elemSize).toString(16)} (freed)`;
+      const addrHex = `0x${(val.baseAddr + val.offset * val.elemSize).toString(16)}`;
+      if (blk.cells.length === 1 && val.offset === 0) {
+        return `${addrHex} → ${formatDebugScalar(blk.cells[0].value)}`;
+      }
+      return `${addrHex} [${blk.cells.length}]`;
+    }
+    if (isStruct(val)) {
+      const entries: string[] = [];
+      let count = 0;
+      for (const [k, c] of val.fields.entries()) {
+        if (count >= 4) {
+          entries.push('...');
+          break;
+        }
+        entries.push(`${k}=${formatDebugScalar(c.value)}`);
+        count += 1;
+      }
+      return `{ ${entries.join(', ')} }`;
+    }
+    if (isPair(val)) {
+      return `(${formatDebugScalar(val.first.value)}, ${formatDebugScalar(val.second.value)})`;
+    }
+    if (isMap(val)) return `map(size=${val.entries.size})`;
+    if (isSet(val)) return `set(size=${val.items.size})`;
+    if (isVec(val)) return `vector(size=${val.cells.length})`;
+    if (isStream(val)) return `<${val.streamKind}>`;
+    if (isCFile(val)) return `<FILE* #${val.handleId}>`;
+    return String(val);
+  };
+
+  const inspectCellForDebug = (
+    name: string,
+    cell: Cell,
+    scopeKind: 'local' | 'global'
+  ): DebugWatchItem => {
+    const typeLabel = formatDebugType(cell.type, cell.arrayLength);
+    const val = cell.value;
+
+    // 1) Vector (1D or 2D vector<vector<T>>)
+    if (isVec(val)) {
+      const maxRows = 24;
+      const maxCols = 24;
+      if (val.cells.length > 0 && val.cells.every((c) => isVec(c.value))) {
+        const totalRows = val.cells.length;
+        const shownRows = Math.min(totalRows, maxRows);
+        let maxColLen = 0;
+        const rowsGrid: string[][] = [];
+        for (let r = 0; r < shownRows; r += 1) {
+          const innerVec = val.cells[r].value as VectorVal;
+          maxColLen = Math.max(maxColLen, innerVec.cells.length);
+          const rowCells: string[] = [];
+          for (let c = 0; c < Math.min(innerVec.cells.length, maxCols); c += 1) {
+            rowCells.push(formatDebugScalar(innerVec.cells[c].value));
+          }
+          rowsGrid.push(rowCells);
+        }
+        return {
+          kind: 'matrix2d',
+          name,
+          type: typeLabel,
+          rows: totalRows,
+          cols: maxColLen,
+          cells: rowsGrid,
+          truncatedRows: totalRows > maxRows,
+          truncatedCols: maxColLen > maxCols,
+          scope: scopeKind,
+        };
+      }
+
+      const maxElems = 48;
+      const elements = val.cells.slice(0, maxElems).map((c) => formatDebugScalar(c.value));
+      return {
+        kind: 'array1d',
+        name,
+        type: typeLabel,
+        length: val.cells.length,
+        elements,
+        truncated: val.cells.length > maxElems,
+        scope: scopeKind,
+      };
+    }
+
+    // 2) Pointer / Static Array / Dynamic 1D & 2D Matrix (`int**`)
+    if (isPtr(val) && val.blockId !== 0) {
+      const blk = blocks.get(val.blockId);
+      if (blk && !blk.freed) {
+        // C-string char* / char[N]
+        if (cell.type.base === 'char' && cell.type.pointerDepth === 1) {
+          return {
+            kind: 'scalar',
+            name,
+            type: typeLabel,
+            value: `"${readCStringFromVal(val)}"`,
+            scope: scopeKind,
+          };
+        }
+
+        const slice = blk.cells.slice(val.offset);
+        // 2D Matrix detection: `int**`, `double**`, or `int m[R][C]`
+        if (cell.type.pointerDepth >= 2 && slice.length > 0) {
+          const allPtrs = slice.every((c) => isPtr(c.value));
+          const hasLiveRow = slice.some(
+            (c) => isPtr(c.value) && c.value.blockId !== 0 && !blocks.get(c.value.blockId)?.freed
+          );
+          if (allPtrs && hasLiveRow) {
+            const maxRows = 24;
+            const maxCols = 24;
+            const totalRows = slice.length;
+            const shownRows = Math.min(totalRows, maxRows);
+            let maxColLen = 0;
+            const rowsGrid: string[][] = [];
+            for (let r = 0; r < shownRows; r += 1) {
+              const rowPtr = slice[r].value as PointerVal;
+              if (rowPtr.blockId === 0) {
+                rowsGrid.push([]);
+                continue;
+              }
+              const rowBlk = blocks.get(rowPtr.blockId);
+              if (!rowBlk || rowBlk.freed) {
+                rowsGrid.push(['(freed)']);
+                continue;
+              }
+              const rowSlice = rowBlk.cells.slice(rowPtr.offset);
+              maxColLen = Math.max(maxColLen, rowSlice.length);
+              const rowCells: string[] = [];
+              for (let c = 0; c < Math.min(rowSlice.length, maxCols); c += 1) {
+                rowCells.push(formatDebugScalar(rowSlice[c].value));
+              }
+              rowsGrid.push(rowCells);
+            }
+            return {
+              kind: 'matrix2d',
+              name,
+              type: typeLabel,
+              rows: totalRows,
+              cols: maxColLen,
+              cells: rowsGrid,
+              truncatedRows: totalRows > maxRows,
+              truncatedCols: maxColLen > maxCols,
+              scope: scopeKind,
+            };
+          }
+        }
+
+        // 1D static or dynamic array (`int a[N]`, `int* p = new int[N]`, `malloc`)
+        if (slice.length > 1 || cell.arrayLength !== undefined) {
+          const maxElems = 48;
+          const elements = slice.slice(0, maxElems).map((c) => formatDebugScalar(c.value));
+          return {
+            kind: 'array1d',
+            name,
+            type: typeLabel,
+            length: slice.length,
+            elements,
+            truncated: slice.length > maxElems,
+            scope: scopeKind,
+          };
+        }
+      }
+    }
+
+    return {
+      kind: 'scalar',
+      name,
+      type: typeLabel,
+      value: formatDebugScalar(val),
+      scope: scopeKind,
+    };
+  };
+
+  const buildDebugSnapshot = (line: number, scope: Scope): DebugPauseSnapshot => {
+    const locals: DebugWatchItem[] = [];
+    const seenLocals = new Set<string>();
+    const scopeChain: Scope[] = [];
+    let cur: Scope | null = scope;
+    while (cur && cur !== globalScope) {
+      scopeChain.push(cur);
+      cur = cur.parent;
+    }
+    // Innermost scopes first (shadowing respected)
+    for (const sc of scopeChain) {
+      for (const [name, cell] of sc.vars.entries()) {
+        if (seenLocals.has(name) || BUILTIN_DEBUG_IGNORE.has(name)) continue;
+        seenLocals.add(name);
+        locals.push(inspectCellForDebug(name, cell, 'local'));
+      }
+    }
+
+    const globals: DebugWatchItem[] = [];
+    for (const [name, cell] of globalScope.vars.entries()) {
+      if (BUILTIN_DEBUG_IGNORE.has(name)) continue;
+      if (isStream(cell.value) || isManip(cell.value) || isBoundFn(cell.value)) continue;
+      globals.push(inspectCellForDebug(name, cell, 'global'));
+    }
+
+    const topFrame = callStackFrames[callStackFrames.length - 1];
+    const callStack = callStackFrames.map((f, idx) =>
+      idx === callStackFrames.length - 1 ? { ...f, line } : { ...f }
+    );
+
+    return {
+      line,
+      functionName: topFrame?.functionName ?? 'main',
+      callStack,
+      locals,
+      globals,
+      stepCount: stepCounter,
+    };
+  };
+
+  const maybeDebugPause = async (line: number, scope: Scope): Promise<void> => {
+    if (!debug?.enabled || line <= 0) return;
+    if (signal.aborted) {
+      terminationGuardTriggered = true;
+      throw new StreamAbortError('Остановлено пользователем');
+    }
+    const shouldPause = debugStepping || debug.getBreakpoints().has(line);
+    if (!shouldPause) return;
+
+    const snapshot = buildDebugSnapshot(line, scope);
+    const action = await debug.onPause(snapshot);
+    if (signal.aborted) {
+      terminationGuardTriggered = true;
+      throw new StreamAbortError('Остановлено пользователем');
+    }
+    debugStepping = action === 'step';
+  };
+
+  const execStmt = async (stmt: Stmt, scope: Scope, skipDebugPause = false): Promise<void> => {
     await tick();
+
+    if (stmt.line > 0) {
+      currentExecLine = stmt.line;
+      if (callStackFrames.length > 0) {
+        callStackFrames[callStackFrames.length - 1].line = stmt.line;
+      }
+      if (!skipDebugPause && stmt.kind !== 'block' && stmt.kind !== 'empty') {
+        await maybeDebugPause(stmt.line, scope);
+      }
+    }
 
     switch (stmt.kind) {
       case 'empty':
@@ -4210,7 +4606,12 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
         return;
       }
       case 'while': {
+        let firstIter = true;
         while (toBool(await evalExpr(stmt.cond, scope))) {
+          if (!firstIter && stmt.line > 0) {
+            await maybeDebugPause(stmt.line, scope);
+          }
+          firstIter = false;
           try {
             await execStmt(stmt.body, scope);
           } catch (sig) {
@@ -4236,8 +4637,13 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
       case 'for': {
         const loopScope = createScope(scope);
         try {
-          if (stmt.init) await execStmt(stmt.init, loopScope);
+          if (stmt.init) await execStmt(stmt.init, loopScope, true);
+          let firstIter = true;
           while (!stmt.cond || toBool(await evalExpr(stmt.cond, loopScope))) {
+            if (!firstIter && stmt.line > 0) {
+              await maybeDebugPause(stmt.line, loopScope);
+            }
+            firstIter = false;
             try {
               await execStmt(stmt.body, loopScope);
             } catch (sig) {
@@ -4451,9 +4857,11 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
     throw new Error("undefined reference to 'main'");
   }
 
+  let normalizedExitCode: number | null = null;
   try {
     const exitResult = await invokeUserFunction(mainFn, [], globalScope);
-    return typeof exitResult === 'number' ? Math.trunc(exitResult) : 0;
+    normalizedExitCode = typeof exitResult === 'number' ? Math.trunc(exitResult) : 0;
+    return normalizedExitCode;
   } catch (err) {
     if (err instanceof CppThrowSignal) {
       const msg = isException(err.thrown) ? err.thrown.message : String(err.thrown);
@@ -4466,6 +4874,16 @@ export async function runProgram(program: ProgramNode, callbacks: RunCallbacks):
       for (const handle of cFileHandles.values()) {
         if (!handle.closed && handle.dirty) {
           flushCFileHandle(handle, true);
+        }
+      }
+      if (sanitizerEnabled && normalizedExitCode === 0) {
+        const leakSummary = sanitizerTracker.formatLeakSummary();
+        if (leakSummary) {
+          if (onWarning) {
+            onWarning(leakSummary.message);
+          } else {
+            emit('stderr', `\n${leakSummary.message}\n`);
+          }
         }
       }
       onVfsFinalSync?.(snapshotVirtualFs());
