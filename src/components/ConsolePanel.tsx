@@ -18,6 +18,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  ChevronsUpDown,
   Copy,
   CornerDownLeft,
   FileBox,
@@ -30,13 +31,18 @@ import {
 } from 'lucide-react';
 import type { CompilerDiagnostic, ConsoleChunk, RunStatus } from '../types/compiler';
 import { summarizeDiagnostics } from '../utils/diagnostics';
-import { computePortalDropdownPosition, type PortalDropdownRect } from '../utils/layout';
+import {
+  computeAutoFitConsoleHeight,
+  computePortalDropdownPosition,
+  type PortalDropdownRect,
+} from '../utils/layout';
 import type { VirtualFile } from '../vfs/types';
 import { formatFileSize, isBinaryFileName, isCppSyntaxFile } from '../vfs/vfsHelpers';
 import { HexDumpView } from './HexDumpView';
 
 export interface ConsolePanelHandle {
   focusInput: () => void;
+  measureIdealHeight: (workspaceHeight: number) => number;
 }
 
 interface ConsolePanelProps {
@@ -52,6 +58,13 @@ interface ConsolePanelProps {
   fontSize: number;
   files: VirtualFile[];
   lastRunFile?: string | null;
+  isWaitingForInput: boolean;
+  showConsoleCommandBar: boolean;
+  onToggleConsoleCommandBar: () => void;
+  autoFitConsoleHeight: boolean;
+  onToggleAutoFitConsoleHeight: () => void;
+  onFocusPanel?: () => void;
+  onContentLayoutChange?: () => void;
   onSendInput: (line: string) => void;
   onSendEof: () => void;
   onStop: () => void;
@@ -75,6 +88,13 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
     fontSize,
     files,
     lastRunFile,
+    isWaitingForInput,
+    showConsoleCommandBar,
+    onToggleConsoleCommandBar,
+    autoFitConsoleHeight,
+    onToggleAutoFitConsoleHeight,
+    onFocusPanel,
+    onContentLayoutChange,
     onSendInput,
     onSendEof,
     onStop,
@@ -93,12 +113,19 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
   const [hexMenuOpen, setHexMenuOpen] = useState(false);
   const [hexMenuRect, setHexMenuRect] = useState<PortalDropdownRect | null>(null);
 
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  const warningsRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const runningFooterRef = useRef<HTMLDivElement | null>(null);
+  const commandFooterRef = useRef<HTMLFormElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const commandInputRef = useRef<HTMLInputElement | null>(null);
   const hexTriggerRef = useRef<HTMLButtonElement | null>(null);
   const hexPortalRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onContentLayoutChangeRef = useRef(onContentLayoutChange);
+  onContentLayoutChangeRef.current = onContentLayoutChange;
 
   useEffect(() => {
     return () => {
@@ -149,15 +176,71 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
 
   const summary = useMemo(() => summarizeDiagnostics(diagnostics), [diagnostics]);
 
-  useImperativeHandle(ref, () => ({
-    focusInput() {
-      if (status === 'running') {
-        inputRef.current?.focus();
-      } else {
-        commandInputRef.current?.focus();
-      }
-    },
-  }));
+  const hasMeaningfulContent =
+    chunks.length > 0 ||
+    status === 'compile_error' ||
+    status === 'compiling' ||
+    status === 'running' ||
+    (status !== 'idle' && diagnostics.length > 0);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      focusInput() {
+        if (status === 'running' && inputRef.current) {
+          inputRef.current.focus({ preventScroll: true });
+        } else if (showConsoleCommandBar && commandInputRef.current) {
+          commandInputRef.current.focus({ preventScroll: true });
+        } else {
+          scrollRef.current?.focus({ preventScroll: true });
+        }
+        if (window.scrollY !== 0 || window.scrollX !== 0) {
+          window.scrollTo(0, 0);
+        }
+      },
+      measureIdealHeight(workspaceHeight: number) {
+        const headerHeight = headerRef.current?.offsetHeight ?? 44;
+        const warningsHeight = warningsRef.current?.offsetHeight ?? 0;
+        const footerEl =
+          status === 'running' ? runningFooterRef.current : commandFooterRef.current;
+        const footerHeight = footerEl?.offsetHeight ?? 0;
+
+        let contentHeight = 0;
+        const scrollEl = scrollRef.current;
+        const contentEl = contentRef.current;
+        if (scrollEl && contentEl) {
+          const cs = window.getComputedStyle(scrollEl);
+          const padTop = Number.parseFloat(cs.paddingTop) || 0;
+          const padBottom = Number.parseFloat(cs.paddingBottom) || 0;
+          contentHeight = Math.ceil(contentEl.scrollHeight + padTop + padBottom);
+        }
+
+        return computeAutoFitConsoleHeight({
+          workspaceHeight,
+          contentHeight,
+          headerHeight,
+          warningsHeight,
+          footerHeight,
+          hasContent: hasMeaningfulContent,
+        });
+      },
+    }),
+    [hasMeaningfulContent, showConsoleCommandBar, status]
+  );
+
+  // Notify parent after React commits output/layout changes so auto-fit measures exact scrollHeight
+  useLayoutEffect(() => {
+    onContentLayoutChangeRef.current?.();
+  }, [
+    chunks,
+    status,
+    diagnostics,
+    errorViewMode,
+    warningsExpanded,
+    showConsoleCommandBar,
+    isWaitingForInput,
+    fontSize,
+  ]);
 
   // Auto-scroll console to bottom as output streams in
   useEffect(() => {
@@ -172,15 +255,18 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
     setInputValue('');
   }, [runId]);
 
-  // Automatically focus inline console input when program starts running
+  // Automatically focus inline console input when program starts running or waits for stdin
   useEffect(() => {
     if (status === 'running') {
       const timer = setTimeout(() => {
-        inputRef.current?.focus();
+        inputRef.current?.focus({ preventScroll: true });
+        if (window.scrollY !== 0 || window.scrollX !== 0) {
+          window.scrollTo(0, 0);
+        }
       }, 30);
       return () => clearTimeout(timer);
     }
-  }, [status, runId]);
+  }, [status, runId, isWaitingForInput]);
 
   const handleSubmitLine = () => {
     if (status !== 'running') return;
@@ -225,8 +311,11 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
     // Allow users to drag-select output without stealing focus
     const selection = window.getSelection();
     if (selection && selection.toString().length > 0) return;
+    onFocusPanel?.();
     if (status === 'running') {
-      inputRef.current?.focus();
+      inputRef.current?.focus({ preventScroll: true });
+    } else if (!showConsoleCommandBar) {
+      scrollRef.current?.focus({ preventScroll: true });
     }
   };
 
@@ -276,6 +365,7 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
     >
       {/* Console pane header (touch targets >= 44px; adapts to pane width via @container) */}
       <div
+        ref={headerRef}
         data-testid="console-header"
         className="flex min-h-[44px] shrink-0 items-center justify-between gap-1.5 border-b border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 @[360px]:gap-2 @[360px]:px-3.5"
       >
@@ -408,6 +498,46 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
 
           <button
             type="button"
+            data-testid="toggle-auto-fit-console"
+            aria-label="Авторазмер консоли"
+            aria-pressed={autoFitConsoleHeight}
+            title={
+              autoFitConsoleHeight
+                ? 'Авторазмер консоли: вкл (нажмите, чтобы отключить)'
+                : 'Авторазмер консоли: выкл (нажмите, чтобы включить)'
+            }
+            onClick={onToggleAutoFitConsoleHeight}
+            className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md px-2 text-xs font-medium transition-colors whitespace-nowrap ${
+              autoFitConsoleHeight
+                ? 'bg-[var(--app-accent-soft)] text-[var(--app-accent)]'
+                : 'text-[var(--app-text-secondary)] hover:bg-[var(--app-hover)] hover:text-[var(--app-text)]'
+            }`}
+          >
+            <ChevronsUpDown className="h-3.5 w-3.5 shrink-0" />
+          </button>
+
+          <button
+            type="button"
+            data-testid="toggle-console-command-bar"
+            aria-label="Командная строка консоли (hexdump / run)"
+            aria-pressed={showConsoleCommandBar}
+            title={
+              showConsoleCommandBar
+                ? 'Скрыть командную строку консоли (hexdump / run)'
+                : 'Показать командную строку консоли (hexdump / run)'
+            }
+            onClick={onToggleConsoleCommandBar}
+            className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md px-2 text-xs font-medium transition-colors whitespace-nowrap ${
+              showConsoleCommandBar
+                ? 'bg-[var(--app-accent-soft)] text-[var(--app-accent)]'
+                : 'text-[var(--app-text-secondary)] hover:bg-[var(--app-hover)] hover:text-[var(--app-text)]'
+            }`}
+          >
+            <Terminal className="h-3.5 w-3.5 shrink-0" />
+          </button>
+
+          <button
+            type="button"
             onClick={handleCopyOutput}
             disabled={!hasCopyableContent}
             aria-label="Копировать вывод консоли"
@@ -419,7 +549,7 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
             ) : (
               <Copy className="h-3.5 w-3.5" />
             )}
-            <span className="hidden @[480px]:inline">{copied ? 'Скопировано' : 'Копировать'}</span>
+            <span className="hidden @[540px]:inline">{copied ? 'Скопировано' : 'Копировать'}</span>
           </button>
 
           <button
@@ -430,14 +560,17 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
             className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-[var(--app-text-secondary)] transition-colors hover:bg-[var(--app-hover)] hover:text-[var(--app-text)] whitespace-nowrap"
           >
             <Trash2 className="h-3.5 w-3.5" />
-            <span className="hidden @[480px]:inline">Очистить</span>
+            <span className="hidden @[540px]:inline">Очистить</span>
           </button>
         </div>
       </div>
 
       {/* Expandable compiler warnings strip when build succeeded with warnings */}
       {status !== 'compile_error' && summary.warnings > 0 && (
-        <div className="shrink-0 border-b border-amber-200 bg-amber-50/70 dark:border-amber-900/50 dark:bg-amber-950/25">
+        <div
+          ref={warningsRef}
+          className="shrink-0 border-b border-amber-200 bg-amber-50/70 dark:border-amber-900/50 dark:bg-amber-950/25"
+        >
           <button
             type="button"
             onClick={() => setWarningsExpanded((v) => !v)}
@@ -481,12 +614,16 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
       {/* Main console / error report body */}
       <div
         ref={scrollRef}
+        tabIndex={-1}
+        data-testid="console-scroll-body"
         onClick={handleBodyClick}
-        className={`min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4 sm:py-4 ${
+        onFocusCapture={() => onFocusPanel?.()}
+        className={`min-h-0 flex-1 overflow-y-auto px-3 py-3 outline-none sm:px-4 sm:py-4 ${
           status === 'running' ? 'cursor-text' : ''
         }`}
         style={{ fontSize: `${fontSize}px`, lineHeight: 1.6 }}
       >
+        <div ref={contentRef} data-testid="console-content-wrapper">
         {status === 'compiling' && (
           <div className="flex items-center gap-2.5 text-sm text-[#5B6576] dark:text-[#8B95A5]">
             <Loader2 className="h-4 w-4 animate-spin text-blue-600 dark:text-blue-400" />
@@ -628,7 +765,7 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
         )}
 
         {status === 'idle' && chunks.length === 0 && (
-          <div className="flex h-full flex-col items-start justify-start pt-2 text-[var(--app-text-secondary)]">
+          <div className="flex flex-col items-start justify-start pt-1 text-[var(--app-text-secondary)]">
             <p className="text-sm leading-relaxed">
               Нажмите <strong className="font-semibold text-[var(--app-text)]">Запустить</strong> или{' '}
               <kbd className="rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-0.5 font-mono text-xs text-[var(--app-text)]">
@@ -638,11 +775,19 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
             </p>
             <p className="mt-2 text-xs leading-relaxed text-[var(--app-text-muted)]">
               Во время выполнения числа и строки вводятся прямо здесь. Для просмотра бинарных файлов используйте{' '}
-              <strong className="font-medium text-[var(--app-text-secondary)]">Hex-дамп</strong> или команду{' '}
-              <code className="rounded bg-[var(--app-surface)] px-1 py-0.5 font-mono text-[var(--app-text-secondary)]">
-                hexdump &lt;путь&gt;
-              </code>{' '}
-              ниже.
+              <strong className="font-medium text-[var(--app-text-secondary)]">Hex-дамп</strong>
+              {showConsoleCommandBar ? (
+                <>
+                  {' '}
+                  или команду{' '}
+                  <code className="rounded bg-[var(--app-surface)] px-1 py-0.5 font-mono text-[var(--app-text-secondary)]">
+                    hexdump &lt;путь&gt;
+                  </code>{' '}
+                  ниже.
+                </>
+              ) : (
+                '.'
+              )}
             </p>
           </div>
         )}
@@ -686,38 +831,56 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
               return <span key={chunk.id}>{chunk.text}</span>;
             })}
 
-            {/* Programiz-style inline keyboard input right at the end of stdout */}
+            {/* Programiz-style inline keyboard input right at the end of stdout (auto-mounts during running/stdin) */}
             {status === 'running' && (
               <span className="inline-flex min-w-[96px] max-w-full items-center align-baseline">
                 <input
                   ref={inputRef}
                   type="text"
+                  data-testid="console-stdin-input"
                   value={inputValue}
                   onChange={(e) => setInputValue(e.target.value)}
                   onKeyDown={handleInputKeyDown}
-                  aria-label="Ввод в консоль"
-                  placeholder=""
+                  aria-label="Ввод в консоль (stdin)"
+                  placeholder={isWaitingForInput ? 'Ввод (stdin)...' : ''}
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
                   autoComplete="off"
+                  data-gramm="false"
+                  data-gramm_editor="false"
+                  data-enable-grammarly="false"
                   style={{
-                    width: `${Math.max(inputValue.length + 2, 10)}ch`,
+                    width: `${Math.max(inputValue.length + 2, isWaitingForInput ? 16 : 10)}ch`,
                     fontSize: `${fontSize}px`,
                   }}
-                  className="max-w-full border-0 border-b border-blue-500/35 bg-transparent px-0.5 py-0 font-mono font-medium text-blue-700 caret-blue-600 outline-none transition-colors focus:border-blue-600 focus:ring-0 dark:border-blue-400/35 dark:text-blue-400 dark:caret-blue-400 dark:focus:border-blue-400"
+                  className="max-w-full border-0 border-b border-blue-500/35 bg-transparent px-0.5 py-0 font-mono font-medium text-blue-700 caret-blue-600 placeholder:text-blue-500/60 outline-none transition-colors focus:border-blue-600 focus:ring-0 dark:border-blue-400/35 dark:text-blue-400 dark:caret-blue-400 dark:placeholder:text-blue-400/60 dark:focus:border-blue-400"
                 />
               </span>
             )}
           </div>
         )}
+        </div>
       </div>
 
-      {/* Interactive stdin helper bar while program is actively running */}
+      {/* Interactive stdin helper bar while program is actively running (always mounted for stdin even if command bar is hidden) */}
       {status === 'running' && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
-          <span className="truncate text-xs text-[var(--app-text-secondary)]">
-            Печатайте прямо в консоли и нажмите Enter для отправки ввода
+        <div
+          ref={runningFooterRef}
+          data-testid="console-stdin-bar"
+          onFocusCapture={() => onFocusPanel?.()}
+          className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
+        >
+          <span
+            className={`truncate text-xs ${
+              isWaitingForInput
+                ? 'font-medium text-blue-600 dark:text-blue-400'
+                : 'text-[var(--app-text-secondary)]'
+            }`}
+          >
+            {isWaitingForInput
+              ? 'Ожидание ввода (stdin) — введите данные и нажмите Enter'
+              : 'Печатайте прямо в консоли и нажмите Enter для отправки ввода'}
           </span>
           <button
             type="button"
@@ -730,10 +893,13 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
         </div>
       )}
 
-      {/* Idle Console Command Bar (supports `hexdump <path>` when no program is running) */}
-      {status !== 'running' && status !== 'compiling' && (
+      {/* Idle Console Command Bar (unmounted from DOM when hidden so iPadOS WebKit hides ^ v arrows) */}
+      {showConsoleCommandBar && status !== 'running' && status !== 'compiling' && (
         <form
+          ref={commandFooterRef}
+          data-testid="console-command-bar"
           onSubmit={handleSubmitCommand}
+          onFocusCapture={() => onFocusPanel?.()}
           className="flex shrink-0 items-center gap-2 border-t border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
         >
           <Terminal className="h-4 w-4 shrink-0 text-[var(--app-text-muted)]" />
@@ -750,6 +916,9 @@ export const ConsolePanel = forwardRef<ConsolePanelHandle, ConsolePanelProps>(fu
             autoCorrect="off"
             autoCapitalize="off"
             autoComplete="off"
+            data-gramm="false"
+            data-gramm_editor="false"
+            data-enable-grammarly="false"
             className="min-h-[44px] min-w-0 flex-1 bg-transparent font-mono text-xs text-[var(--app-text)] placeholder:text-[var(--app-text-muted)] outline-none"
           />
           <button

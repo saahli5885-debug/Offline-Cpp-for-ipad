@@ -57,6 +57,7 @@ interface CodeEditorProps {
   onRun: () => void;
   onFormat: () => void;
   onWidthChange?: (width: number) => void;
+  onFocus?: () => void;
 }
 
 const setDiagnosticsEffect = StateEffect.define<{
@@ -269,6 +270,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
     onRun,
     onFormat,
     onWidthChange,
+    onFocus,
   },
   ref
 ) {
@@ -283,16 +285,23 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
   const onRunRef = useRef(onRun);
   const onFormatRef = useRef(onFormat);
   const onWidthChangeRef = useRef(onWidthChange);
+  const onFocusRef = useRef(onFocus);
   const isExternalSyncRef = useRef(false);
 
   onChangeRef.current = onChange;
   onRunRef.current = onRun;
   onFormatRef.current = onFormat;
   onWidthChangeRef.current = onWidthChange;
+  onFocusRef.current = onFocus;
 
   useImperativeHandle(ref, () => ({
     focus() {
-      viewRef.current?.focus();
+      const view = viewRef.current;
+      if (!view) return;
+      view.contentDOM.focus({ preventScroll: true });
+      if (window.scrollY !== 0 || window.scrollX !== 0) {
+        window.scrollTo(0, 0);
+      }
     },
     getValue() {
       return viewRef.current?.state.doc.toString() ?? '';
@@ -308,7 +317,10 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
         selection: { anchor: pos },
         scrollIntoView: true,
       });
-      view.focus();
+      view.contentDOM.focus({ preventScroll: true });
+      if (window.scrollY !== 0 || window.scrollX !== 0) {
+        window.scrollTo(0, 0);
+      }
     },
   }));
 
@@ -353,7 +365,20 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function
           autocapitalize: 'off',
           autocomplete: 'off',
           'data-gramm': 'false',
+          'data-gramm_editor': 'false',
+          'data-enable-grammarly': 'false',
           translate: 'no',
+        }),
+        EditorView.domEventHandlers({
+          focus: () => {
+            if (window.scrollY !== 0 || window.scrollX !== 0) {
+              window.scrollTo(0, 0);
+            }
+            onFocusRef.current?.();
+          },
+          pointerdown: () => {
+            onFocusRef.current?.();
+          },
         }),
         themeCompartment.of([
           createEditorTheme(theme, fontSize),

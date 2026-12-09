@@ -133,3 +133,61 @@ export function computePortalDropdownPosition(
   };
 }
 
+export const MIN_CONSOLE_COLLAPSED_HEIGHT = 120;
+export const DEFAULT_CONSOLE_COLLAPSED_HEIGHT = 135;
+export const MAX_CONSOLE_EXPANDED_RATIO = 0.72;
+export const EMPTY_CONSOLE_EXPANDED_RATIO = 0.4;
+export const CONSOLE_AUTOFIT_BREATHING_PADDING = 16;
+
+export interface AutoFitConsoleHeightParams {
+  workspaceHeight: number;
+  contentHeight: number;
+  headerHeight: number;
+  footerHeight: number;
+  warningsHeight?: number;
+  hasContent: boolean;
+  minCollapsedHeight?: number;
+  maxRatio?: number;
+}
+
+/**
+ * Computes the exact expanded pixel height for the Console panel in stacked layout:
+ * - When content is present: header + warnings + content scrollHeight + footer + 16px breathing padding,
+ *   clamped to [minCollapsedHeight, workspaceHeight * 0.72].
+ * - When console is empty (e.g. focused via shortcut before running): ~40% of workspace height.
+ */
+export function computeAutoFitConsoleHeight(params: AutoFitConsoleHeightParams): number {
+  const minH = Math.max(88, Math.round(params.minCollapsedHeight ?? MIN_CONSOLE_COLLAPSED_HEIGHT));
+  const workspaceH = Number.isFinite(params.workspaceHeight) && params.workspaceHeight > 0
+    ? params.workspaceHeight
+    : 600;
+  const maxRatio = params.maxRatio ?? MAX_CONSOLE_EXPANDED_RATIO;
+  const maxH = Math.max(minH, Math.floor(workspaceH * maxRatio));
+
+  if (!params.hasContent) {
+    const emptyTarget = Math.round(workspaceH * EMPTY_CONSOLE_EXPANDED_RATIO);
+    return Math.min(maxH, Math.max(minH, emptyTarget));
+  }
+
+  const ideal = Math.ceil(
+    Math.max(0, params.headerHeight) +
+      Math.max(0, params.warningsHeight ?? 0) +
+      Math.max(0, params.contentHeight) +
+      Math.max(0, params.footerHeight) +
+      CONSOLE_AUTOFIT_BREATHING_PADDING
+  );
+
+  return Math.min(maxH, Math.max(minH, ideal));
+}
+
+export function clampConsoleHeight(
+  heightPx: number,
+  workspaceHeight: number,
+  minHeight = MIN_CONSOLE_COLLAPSED_HEIGHT,
+  maxRatio = 0.78
+): number {
+  if (!Number.isFinite(heightPx)) return DEFAULT_CONSOLE_COLLAPSED_HEIGHT;
+  const maxH = Math.max(minHeight, Math.floor((workspaceHeight > 0 ? workspaceHeight : 600) * maxRatio));
+  return Math.round(Math.min(maxH, Math.max(minHeight, heightPx)));
+}
+

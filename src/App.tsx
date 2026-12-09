@@ -47,9 +47,11 @@ import {
 import { summarizeDiagnostics } from './utils/diagnostics';
 import { formatCppCode } from './utils/formatCpp';
 import {
+  clampConsoleHeight,
   clampFontSize,
   clampSplitRatio,
   clampTopEdgeOffset,
+  DEFAULT_CONSOLE_COLLAPSED_HEIGHT,
   DEFAULT_FONT_SIZE,
   getDefaultSplitRatio,
   parseFontSizeInput,
@@ -125,6 +127,8 @@ const STORAGE_KEYS = {
   commentStylePreset: 'cppstudio.commentStylePreset',
   commentItalic: 'cppstudio.commentItalic',
   betterComments: 'cppstudio.betterComments',
+  showConsoleCommandBar: 'cppstudio.showConsoleCommandBar',
+  autoFitConsoleHeight: 'cppstudio.autoFitConsoleHeight',
 };
 
 const DEFAULT_INPUT_TXT = '10 20 30\nПривет из виртуальной рабочей области!\n';
@@ -244,6 +248,21 @@ export default function App() {
     () => safeReadStorage(STORAGE_KEYS.betterComments, 'true') !== 'false'
   );
 
+  const [showConsoleCommandBar, setShowConsoleCommandBar] = useState<boolean>(
+    () => safeReadStorage(STORAGE_KEYS.showConsoleCommandBar, 'false') === 'true'
+  );
+
+  const [autoFitConsoleHeight, setAutoFitConsoleHeight] = useState<boolean>(
+    () => safeReadStorage(STORAGE_KEYS.autoFitConsoleHeight, 'true') !== 'false'
+  );
+
+  const [consoleExpanded, setConsoleExpanded] = useState(false);
+  const [collapsedConsoleHeight, setCollapsedConsoleHeight] = useState<number>(
+    DEFAULT_CONSOLE_COLLAPSED_HEIGHT
+  );
+  const [consoleHeightPx, setConsoleHeightPx] = useState<number>(DEFAULT_CONSOLE_COLLAPSED_HEIGHT);
+  const [isWaitingForInput, setIsWaitingForInput] = useState(false);
+
   const [layoutPreference, setLayoutPreference] = useState<LayoutPreference>(() => {
     const saved = safeReadStorage(STORAGE_KEYS.layout, 'auto');
     if (saved === 'side-by-side' || saved === 'stacked' || saved === 'tabs') return saved;
@@ -326,6 +345,13 @@ export default function App() {
   const consoleRef = useRef<ConsolePanelHandle | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
+  const autoFitRef = useRef(autoFitConsoleHeight);
+  autoFitRef.current = autoFitConsoleHeight;
+  const consoleExpandedRef = useRef(consoleExpanded);
+  consoleExpandedRef.current = consoleExpanded;
+  const collapsedConsoleHeightRef = useRef(collapsedConsoleHeight);
+  collapsedConsoleHeightRef.current = collapsedConsoleHeight;
+  const autoFitRafRef = useRef<number | null>(null);
 
   const primaryEntryFile = language === 'cpp' ? 'main.cpp' : 'main.c';
   const runTargetFile = useMemo(
@@ -338,6 +364,8 @@ export default function App() {
     () => resolveEffectiveLayout(layoutPreference, viewport.width, viewport.height),
     [layoutPreference, viewport.width, viewport.height]
   );
+  const effectiveLayoutRef = useRef(effectiveLayout);
+  effectiveLayoutRef.current = effectiveLayout;
 
   const effectiveWordWrap = useMemo(
     () => resolveWordWrap(wordWrapPreference, viewport.width, editorWidth),
@@ -557,13 +585,53 @@ export default function App() {
     });
   }, [getLiveActiveContent, persistFile]);
 
+  const measureAndApplyConsoleHeight = useCallback(() => {
+    if (!autoFitRef.current || effectiveLayoutRef.current !== 'stacked' || draggingRef.current) {
+      return;
+    }
+    if (!consoleExpandedRef.current) return;
+    const workspaceH = workspaceRef.current?.clientHeight ?? Math.max(320, viewport.height - 52);
+    const ideal = consoleRef.current?.measureIdealHeight(workspaceH);
+    if (ideal !== undefined && Number.isFinite(ideal)) {
+      setConsoleHeightPx((prev) => (Math.abs(prev - ideal) <= 1 ? prev : ideal));
+    }
+  }, [viewport.height]);
+
+  const scheduleConsoleAutoFit = useCallback(() => {
+    if (autoFitRafRef.current !== null) {
+      cancelAnimationFrame(autoFitRafRef.current);
+    }
+    autoFitRafRef.current = requestAnimationFrame(() => {
+      autoFitRafRef.current = null;
+      measureAndApplyConsoleHeight();
+    });
+  }, [measureAndApplyConsoleHeight]);
+
+  const expandConsoleToFit = useCallback(() => {
+    if (!autoFitRef.current || effectiveLayoutRef.current !== 'stacked') return;
+    consoleExpandedRef.current = true;
+    setConsoleExpanded(true);
+    scheduleConsoleAutoFit();
+  }, [scheduleConsoleAutoFit]);
+
+  const collapseConsoleToRest = useCallback(() => {
+    if (!autoFitRef.current || effectiveLayoutRef.current !== 'stacked') return;
+    if (!consoleExpandedRef.current) return;
+    consoleExpandedRef.current = false;
+    setConsoleExpanded(false);
+    const workspaceH = workspaceRef.current?.clientHeight ?? Math.max(320, viewport.height - 52);
+    const restH = clampConsoleHeight(collapsedConsoleHeightRef.current, workspaceH);
+    setConsoleHeightPx(restH);
+  }, [viewport.height]);
+
   const appendChunk = useCallback(
     (kind: ConsoleChunk['kind'], text: string, hexDump?: HexDumpPayload) => {
       chunkCounterRef.current += 1;
       const id = `c-${chunkCounterRef.current}`;
       setChunks((prev) => [...prev, hexDump ? { id, kind, text, hexDump } : { id, kind, text }]);
+      expandConsoleToFit();
     },
-    []
+    [expandConsoleToFit]
   );
 
   // Apply selected IDE theme CSS variables, dark class, and PWA theme-color meta
@@ -631,6 +699,25 @@ export default function App() {
     safeWriteStorage(STORAGE_KEYS.betterComments, String(betterCommentsEnabled));
   }, [betterCommentsEnabled]);
 
+  useEffect(() => {
+    safeWriteStorage(STORAGE_KEYS.showConsoleCommandBar, String(showConsoleCommandBar));
+  }, [showConsoleCommandBar]);
+
+  useEffect(() => {
+    safeWriteStorage(STORAGE_KEYS.autoFitConsoleHeight, String(autoFitConsoleHeight));
+  }, [autoFitConsoleHeight]);
+
+  // Keep expanded or collapsed console height synced when viewport height / mode / toggle changes
+  useEffect(() => {
+    if (!autoFitConsoleHeight || effectiveLayout !== 'stacked') return;
+    if (consoleExpanded) {
+      scheduleConsoleAutoFit();
+    } else {
+      const workspaceH = workspaceRef.current?.clientHeight ?? Math.max(320, viewport.height - 52);
+      setConsoleHeightPx(clampConsoleHeight(collapsedConsoleHeightRef.current, workspaceH));
+    }
+  }, [autoFitConsoleHeight, consoleExpanded, effectiveLayout, scheduleConsoleAutoFit, viewport.height]);
+
   // Immediately flush active file when page is hidden/unloaded (vital for iPad Safari / PWA suspension)
   useEffect(() => {
     const flushIfEnabled = () => {
@@ -672,18 +759,10 @@ export default function App() {
     };
   }, [reportStorageError, syncEntryLocalStorage]);
 
-  // Lock viewport & prevent iPadOS Safari document scrolling/bottom void when topEdgeOffset > 0
+  // Lock viewport & prevent iPadOS Safari document scrolling/keyboard jump when inputs focus
   useEffect(() => {
-    const syncViewport = () => {
-      const vv = window.visualViewport;
-      const nextWidth = Math.round(vv?.width ?? window.innerWidth);
-      const nextHeight = Math.round(vv?.height ?? window.innerHeight);
-      setViewport({ width: nextWidth, height: nextHeight });
-      if (vv) {
-        setVisualHeight(Math.round(vv.height));
-      } else {
-        setVisualHeight(null);
-      }
+    let focusRafId: number | null = null;
+    const resetDocumentScroll = () => {
       if (window.scrollY !== 0 || window.scrollX !== 0) {
         window.scrollTo(0, 0);
       }
@@ -695,15 +774,40 @@ export default function App() {
       }
     };
 
+    const syncViewport = () => {
+      const vv = window.visualViewport;
+      const nextWidth = Math.round(vv?.width ?? window.innerWidth);
+      const nextHeight = Math.round(vv?.height ?? window.innerHeight);
+      setViewport({ width: nextWidth, height: nextHeight });
+      if (vv) {
+        setVisualHeight(Math.round(vv.height));
+      } else {
+        setVisualHeight(null);
+      }
+      resetDocumentScroll();
+    };
+
+    const onFocusIn = () => {
+      resetDocumentScroll();
+      if (focusRafId !== null) cancelAnimationFrame(focusRafId);
+      focusRafId = requestAnimationFrame(() => {
+        focusRafId = null;
+        resetDocumentScroll();
+      });
+    };
+
     syncViewport();
     const vv = window.visualViewport;
     window.addEventListener('resize', syncViewport);
     window.addEventListener('scroll', syncViewport, { passive: true });
+    document.addEventListener('focusin', onFocusIn);
     vv?.addEventListener('resize', syncViewport);
     vv?.addEventListener('scroll', syncViewport);
     return () => {
+      if (focusRafId !== null) cancelAnimationFrame(focusRafId);
       window.removeEventListener('resize', syncViewport);
       window.removeEventListener('scroll', syncViewport);
+      document.removeEventListener('focusin', onFocusIn);
       vv?.removeEventListener('resize', syncViewport);
       vv?.removeEventListener('scroll', syncViewport);
     };
@@ -712,6 +816,7 @@ export default function App() {
   const stopActiveSession = useCallback(() => {
     const active = sessionRef.current;
     sessionRef.current = null;
+    setIsWaitingForInput(false);
     if (active) {
       active.stop();
     }
@@ -797,10 +902,12 @@ export default function App() {
 
       if (!compiled.ok || !compiled.program) {
         setStatus('compile_error');
+        expandConsoleToFit();
         return;
       }
 
       setStatus('running');
+      setIsWaitingForInput(false);
 
     const beforeRunMap = new Map<string, Uint8Array>(Object.entries(vfsBytesRecord));
     let lastSyncedMap = new Map<string, Uint8Array>(beforeRunMap);
@@ -924,6 +1031,8 @@ export default function App() {
       },
       onWaitingForInput: () => {
         if (sessionRef.current !== session) return;
+        setIsWaitingForInput(true);
+        expandConsoleToFit();
         setTimeout(() => {
           consoleRef.current?.focusInput();
         }, 0);
@@ -939,6 +1048,7 @@ export default function App() {
       onExit: (msg) => {
         if (sessionRef.current !== session) return;
         sessionRef.current = null;
+        setIsWaitingForInput(false);
         setRunDurationMs(msg.durationMs);
         setExitCode(msg.code ?? 0);
         if (msg.code === 124 && msg.reason) {
@@ -962,6 +1072,7 @@ export default function App() {
   }, [
     appendChunk,
     effectiveLayout,
+    expandConsoleToFit,
     flushActiveEditorBuffer,
     language,
     reportStorageError,
@@ -1007,6 +1118,7 @@ export default function App() {
     (line: string) => {
       const active = sessionRef.current;
       if (!active) return;
+      setIsWaitingForInput(false);
       appendChunk('stdin', `${line}\n`);
       active.writeStdin(`${line}\n`);
     },
@@ -1016,6 +1128,7 @@ export default function App() {
   const handleSendEof = useCallback(() => {
     const active = sessionRef.current;
     if (!active) return;
+    setIsWaitingForInput(false);
     appendChunk('system', '^D (конец ввода)');
     active.sendEof();
   }, [appendChunk]);
@@ -1029,8 +1142,9 @@ export default function App() {
       setExitCode(null);
       setExitReason(null);
       setRunDurationMs(null);
+      collapseConsoleToRest();
     }
-  }, [status]);
+  }, [collapseConsoleToRest, status]);
 
   const handleSelectFile = useCallback(
     (name: string) => {
@@ -1916,10 +2030,12 @@ export default function App() {
         const activeEl = document.activeElement;
         const inConsole = activeEl?.closest('[data-testid="console-panel"]');
         if (inConsole) {
+          collapseConsoleToRest();
           if (effectiveLayout === 'tabs') setActiveTab('editor');
           setTimeout(() => editorRef.current?.focus(), 20);
         } else {
           if (effectiveLayout === 'tabs') setActiveTab('console');
+          expandConsoleToFit();
           setTimeout(() => consoleRef.current?.focusInput(), 20);
         }
         return;
@@ -1938,7 +2054,9 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    collapseConsoleToRest,
     effectiveLayout,
+    expandConsoleToFit,
     handleChangeFontSize,
     handleClearConsole,
     handleCycleLayoutAllThree,
@@ -1956,6 +2074,7 @@ export default function App() {
       if (formatTimerRef.current) clearTimeout(formatTimerRef.current);
       if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
       if (vfsToastTimerRef.current) clearTimeout(vfsToastTimerRef.current);
+      if (autoFitRafRef.current !== null) cancelAnimationFrame(autoFitRafRef.current);
     };
   }, [stopActiveSession]);
 
@@ -1980,8 +2099,23 @@ export default function App() {
       const ratio = (e.clientX - rect.left) / rect.width;
       setSplitRatio(clampSplitRatio(ratio));
     } else if (effectiveLayout === 'stacked' && rect.height > 0) {
-      const ratio = (e.clientY - rect.top) / rect.height;
-      setSplitRatio(clampSplitRatio(ratio));
+      if (autoFitRef.current) {
+        const nextConsoleH = clampConsoleHeight(rect.bottom - e.clientY, rect.height);
+        setConsoleHeightPx(nextConsoleH);
+        if (nextConsoleH <= 220) {
+          collapsedConsoleHeightRef.current = nextConsoleH;
+          setCollapsedConsoleHeight(nextConsoleH);
+          consoleExpandedRef.current = false;
+          setConsoleExpanded(false);
+        } else {
+          consoleExpandedRef.current = true;
+          setConsoleExpanded(true);
+        }
+        setSplitRatio(clampSplitRatio(1 - (nextConsoleH + 6) / rect.height));
+      } else {
+        const ratio = (e.clientY - rect.top) / rect.height;
+        setSplitRatio(clampSplitRatio(ratio));
+      }
     }
   };
 
@@ -2164,11 +2298,13 @@ export default function App() {
                     maxWidth: `${splitRatio * 100}%`,
                   }
                 : effectiveLayout === 'stacked'
-                  ? {
-                      flex: `0 0 ${splitRatio * 100}%`,
-                      height: `${splitRatio * 100}%`,
-                      maxHeight: `${splitRatio * 100}%`,
-                    }
+                  ? autoFitConsoleHeight
+                    ? { flex: '1 1 0%' }
+                    : {
+                        flex: `0 0 ${splitRatio * 100}%`,
+                        height: `${splitRatio * 100}%`,
+                        maxHeight: `${splitRatio * 100}%`,
+                      }
                   : { flex: '1 1 0%' }
             }
           >
@@ -2307,6 +2443,7 @@ export default function App() {
                 onRun={() => void handleRun()}
                 onFormat={handleFormatCode}
                 onWidthChange={setEditorWidth}
+                onFocus={collapseConsoleToRest}
               />
             </div>
           </section>
@@ -2322,7 +2459,17 @@ export default function App() {
               onPointerMove={handleDividerPointerMove}
               onPointerUp={finishDividerDrag}
               onPointerCancel={finishDividerDrag}
-              onDoubleClick={() => setSplitRatio(0.5)}
+              onDoubleClick={() => {
+                if (effectiveLayout === 'stacked' && autoFitConsoleHeight) {
+                  if (consoleExpanded) {
+                    collapseConsoleToRest();
+                  } else {
+                    expandConsoleToFit();
+                  }
+                } else {
+                  setSplitRatio(0.5);
+                }
+              }}
               className={`group relative z-10 flex shrink-0 touch-none select-none items-center justify-center transition-colors ${
                 isDragging
                   ? 'bg-[var(--app-accent)]'
@@ -2353,12 +2500,29 @@ export default function App() {
             </div>
           )}
 
-          {/* Console Pane: strictly flex-1 with min-w-0 + overflow-hidden */}
+          {/* Console Pane: auto-fit animated height in stacked mode, flex-1 otherwise */}
           <div
             data-testid="console-pane"
-            className={`min-h-0 min-w-0 flex-1 overflow-hidden ${
-              effectiveLayout === 'tabs' && activeTab !== 'console' ? 'hidden' : 'flex'
-            } ${isDragging ? 'pointer-events-none select-none' : ''}`}
+            data-console-expanded={consoleExpanded ? 'true' : 'false'}
+            data-autofit-active={
+              effectiveLayout === 'stacked' && autoFitConsoleHeight ? 'true' : 'false'
+            }
+            style={
+              effectiveLayout === 'stacked' && autoFitConsoleHeight
+                ? {
+                    flex: '0 0 auto',
+                    height: `${consoleHeightPx}px`,
+                    transition: isDragging
+                      ? 'none'
+                      : 'height 180ms cubic-bezier(0.2, 0.8, 0.2, 1)',
+                  }
+                : undefined
+            }
+            className={`min-h-0 min-w-0 overflow-hidden ${
+              effectiveLayout === 'stacked' && autoFitConsoleHeight ? '' : 'flex-1'
+            } ${effectiveLayout === 'tabs' && activeTab !== 'console' ? 'hidden' : 'flex'} ${
+              isDragging ? 'pointer-events-none select-none' : ''
+            }`}
           >
             <ConsolePanel
               ref={consoleRef}
@@ -2374,6 +2538,13 @@ export default function App() {
               fontSize={fontSize}
               files={sortedFiles}
               lastRunFile={lastRunFile}
+              isWaitingForInput={isWaitingForInput}
+              showConsoleCommandBar={showConsoleCommandBar}
+              onToggleConsoleCommandBar={() => setShowConsoleCommandBar((v) => !v)}
+              autoFitConsoleHeight={autoFitConsoleHeight}
+              onToggleAutoFitConsoleHeight={() => setAutoFitConsoleHeight((v) => !v)}
+              onFocusPanel={expandConsoleToFit}
+              onContentLayoutChange={scheduleConsoleAutoFit}
               onSendInput={(line) => void handleSendInput(line)}
               onSendEof={() => void handleSendEof()}
               onStop={() => void handleStop()}
@@ -2402,6 +2573,10 @@ export default function App() {
         onChangeCommentItalic={setCommentItalic}
         betterCommentsEnabled={betterCommentsEnabled}
         onChangeBetterCommentsEnabled={setBetterCommentsEnabled}
+        showConsoleCommandBar={showConsoleCommandBar}
+        onChangeShowConsoleCommandBar={setShowConsoleCommandBar}
+        autoFitConsoleHeight={autoFitConsoleHeight}
+        onChangeAutoFitConsoleHeight={setAutoFitConsoleHeight}
         fileCount={sortedFiles.length}
         folderCount={folderList.length}
         onExportWorkspaceBackup={handleExportWorkspaceBackup}

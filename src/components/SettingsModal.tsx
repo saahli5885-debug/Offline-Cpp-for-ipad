@@ -13,6 +13,7 @@ import {
   MessageSquareText,
   Settings,
   Smartphone,
+  Terminal,
   Upload,
   X,
   XCircle,
@@ -52,6 +53,10 @@ interface SettingsModalProps {
   onChangeCommentItalic: (italic: boolean) => void;
   betterCommentsEnabled: boolean;
   onChangeBetterCommentsEnabled: (enabled: boolean) => void;
+  showConsoleCommandBar: boolean;
+  onChangeShowConsoleCommandBar: (enabled: boolean) => void;
+  autoFitConsoleHeight: boolean;
+  onChangeAutoFitConsoleHeight: (enabled: boolean) => void;
   fileCount: number;
   folderCount: number;
   onExportWorkspaceBackup: () => Promise<{ ok: boolean; message?: string; error?: string }>;
@@ -100,6 +105,10 @@ export function SettingsModal({
   onChangeCommentItalic,
   betterCommentsEnabled,
   onChangeBetterCommentsEnabled,
+  showConsoleCommandBar,
+  onChangeShowConsoleCommandBar,
+  autoFitConsoleHeight,
+  onChangeAutoFitConsoleHeight,
   fileCount,
   folderCount,
   onExportWorkspaceBackup,
@@ -758,7 +767,81 @@ export function SettingsModal({
 
           <hr className="border-[var(--app-border)]" />
 
-          {/* 4. Top Edge Offset (iPadOS) */}
+          {/* 4. Console Productivity & iPadOS Controls */}
+          <section className="space-y-2.5" data-testid="console-settings-section">
+            <div className="flex items-center gap-2">
+              <Terminal className="h-4 w-4 shrink-0 text-[var(--app-accent)]" />
+              <span className="text-xs font-semibold text-[var(--app-text)]">
+                Консоль и ввод (iPadOS)
+              </span>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoFitConsoleHeight}
+              data-testid="settings-autofit-console-toggle"
+              onClick={() => onChangeAutoFitConsoleHeight(!autoFitConsoleHeight)}
+              className="flex min-h-[44px] w-full items-center justify-between gap-3 rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] px-3 py-2 text-left transition-colors hover:bg-[var(--app-hover)]"
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[var(--app-text)]">
+                  Авторазмер консоли
+                </div>
+                <div className="mt-0.5 text-[11px] leading-relaxed text-[var(--app-text-secondary)]">
+                  Автоматически раскрывает консоль точно под высоту вывода в вертикальном режиме и
+                  сворачивает её при возврате курсора в редактор
+                </div>
+              </div>
+              <span
+                aria-hidden="true"
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                  autoFitConsoleHeight ? 'bg-[var(--app-accent)]' : 'bg-[var(--app-border-strong)]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                    autoFitConsoleHeight ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showConsoleCommandBar}
+              data-testid="settings-command-bar-toggle"
+              onClick={() => onChangeShowConsoleCommandBar(!showConsoleCommandBar)}
+              className="flex min-h-[44px] w-full items-center justify-between gap-3 rounded-lg border border-[var(--app-border)] bg-[var(--app-inset)] px-3 py-2 text-left transition-colors hover:bg-[var(--app-hover)]"
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[var(--app-text)]">
+                  Командная строка консоли (hexdump / run)
+                </div>
+                <div className="mt-0.5 text-[11px] leading-relaxed text-[var(--app-text-secondary)]">
+                  Скрывает нижнее поле команд в простое (убирает стрелки ^ v на iPadOS). При запросе
+                  std::cin / scanf поле ввода появляется автоматически
+                </div>
+              </div>
+              <span
+                aria-hidden="true"
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                  showConsoleCommandBar ? 'bg-[var(--app-accent)]' : 'bg-[var(--app-border-strong)]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                    showConsoleCommandBar ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </span>
+            </button>
+          </section>
+
+          <hr className="border-[var(--app-border)]" />
+
+          {/* 5. Top Edge Offset (iPadOS) */}
           <section className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
